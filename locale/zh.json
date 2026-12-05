@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "子智能体管理",
+    "description": "在插件页集中查看已安装的子智能体提供方（Codex、Claude Code、SmartWork 等），修改它们使用的模型与权限模式，并写回 profile 的插件行。"
+  }
+}

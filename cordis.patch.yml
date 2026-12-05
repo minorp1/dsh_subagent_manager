@@ -1,0 +1,5 @@
+# Host row of the subagent manager. The browser half of the same package draws
+# the page on the Plugins view, so the row name is exactly the package name.
+- insert:
+    - id: subagent-manager
+      name: '@local/dsh-subagent-manager'

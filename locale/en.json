@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Subagent manager",
+    "description": "See every installed subagent provider (Codex, Claude Code, SmartWork, …) on one Plugins page, change the model and permission mode it runs with, and write the change back onto its profile row."
+  }
+}

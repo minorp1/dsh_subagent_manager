@@ -1,0 +1,374 @@
+/**
+ * Subagent manager, host half.
+ *
+ * Keeps one volatile settings section (`providers`) listing every installed
+ * subagent provider together with the model and non-interactive permission
+ * mode it runs with, and writes the user's edits from that section back onto
+ * the provider rows in the profile patch.
+ *
+ * The browser half draws the page (see `client.js`), so the editable values
+ * need a profile-owned channel: this row's own volatile config, which the
+ * settings service projects into a form the Plugins view renders.
+ *
+ * @module @local/dsh-subagent-manager
+ */
+
+import { dirname, join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { claudeModels } from './claude-catalog.js'
+import { codexModels } from './codex-catalog.js'
+
+/** Settings namespace of this page: the profile entry id of this row. */
+const NS = 'subagent-manager'
+
+/** Reconcile cadence; a tick costs a map walk, not file IO. */
+const TICK_MS = 1200
+
+const SCHEMA_REL = ['node_modules', '@deepseek-ai', 'schemastery', 'lib', 'index.mjs']
+
+/**
+ * Roots worth probing for the schemastery copy the running installation uses.
+ * A linked bundle resolves from its workspace, so the bare specifier normally
+ * fails and the installation copy is imported by absolute URL instead.
+ * @returns candidate directories, nearest first.
+ */
+function candidateRoots() {
+  const roots = []
+  for (const arg of process.argv.slice(1, 6)) {
+    if (typeof arg !== 'string' || !arg.startsWith('/')) continue
+    let dir = /\.(?:mjs|cjs|js)$/.test(arg) ? dirname(arg) : arg
+    for (let depth = 0; depth < 5; depth += 1) {
+      roots.push(dir)
+      const up = dirname(dir)
+      if (up === dir) break
+      dir = up
+    }
+  }
+  return roots
+}
+
+/**
+ * Load the schema builder the host itself validates plugin config with.
+ * @returns the schemastery default export.
+ */
+async function loadSchemastery() {
+  try {
+    return (await import('@deepseek-ai/schemastery')).default
+  } catch {
+    // Linked bundles resolve from the workspace; fall through to absolute URLs.
+  }
+  for (const root of candidateRoots()) {
+    try {
+      return (await import(pathToFileURL(join(root, ...SCHEMA_REL)).href)).default
+    } catch {
+      // Try the next candidate.
+    }
+  }
+  throw new Error('@local/dsh-subagent-manager: cannot locate @deepseek-ai/schemastery next to the dsh installation')
+}
+
+const z = await loadSchemastery()
+
+/** One provider the page can edit. */
+const ProviderConfig = z.object({
+  /** Profile entry id of the provider row. */
+  id: z.string(),
+  /** Display name; the provider name the delegation tool selects. */
+  label: z.string().default(''),
+  /** Provider name registered on the subagent seam. */
+  provider: z.string().default(''),
+  /** Model-facing tool name delegating to this provider, when one is mounted. */
+  toolName: z.string().default(''),
+  /** Model the provider runs every child with; empty keeps the product default. */
+  model: z.string().default(''),
+  /** Model names the page offers for this provider; derived ones are appended, explicit ones kept. */
+  candidates: z.array(z.string()).default([]),
+  /** Non-interactive approval/sandbox mode; empty keeps the provider default. */
+  permissionMode: z.string().default(''),
+  /** Whether the provider row accepts a model override at all. */
+  editable: z.boolean().default(true),
+})
+
+/** Volatile section projected into the Plugins page form. */
+export const Config = z.object({
+  providers: z.array(ProviderConfig).default([]).volatile(),
+})
+
+/** Names that read better than the raw provider id. */
+const DISPLAY = {
+  codex: 'Codex',
+  'claude-code': 'Claude Code',
+  smartwork: 'SmartWork',
+  spawn: 'Spawn',
+  fork: 'Fork',
+}
+
+/**
+ * Read a plain object out of an arbitrary resolved config value.
+ * @param value - candidate value.
+ * @returns the value when it is a plain object.
+ */
+function plain(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) ? value : undefined
+}
+
+/**
+ * Read a string member, defaulting to ''.
+ * @param value - container.
+ * @param key - member name.
+ * @returns the string, or '' when absent.
+ */
+function stringOf(value, key) {
+  const candidate = value[key]
+  return typeof candidate === 'string' ? candidate : ''
+}
+
+/** Cached catalog of the models the profile's own LLM providers publish. */
+const catalogCache = { at: 0, ids: [] }
+
+/**
+ * Collect every model id the mounted LLM adapters advertise.
+ * @param ctx - host context of this plugin.
+ * @returns unique model ids in registration order.
+ */
+async function dshModels(ctx) {
+  if (Date.now() - catalogCache.at < 30_000) return catalogCache.ids
+  const ids = []
+  const llm = ctx.get('llm')
+  if (llm !== undefined) {
+    let providers = []
+    try {
+      providers = llm.listProviders()
+    } catch {
+      providers = []
+    }
+    for (const provider of providers) {
+      try {
+        for (const model of await llm.listModels(provider.id)) {
+          if (typeof model.id === 'string' && model.id !== '' && !ids.includes(model.id)) ids.push(model.id)
+        }
+      } catch {
+        // A provider without a catalog advertises nothing.
+      }
+    }
+  }
+  catalogCache.at = Date.now()
+  catalogCache.ids = ids
+  return ids
+}
+
+/**
+ * Collect the installed providers and the delegation tools that select them.
+ * @param ctx - host context of this plugin.
+ * @returns discovered providers keyed by profile entry id.
+ */
+async function discover(ctx) {
+  const found = new Map()
+  const toolNames = new Map()
+  let entries
+  try {
+    entries = [...ctx.root.loader.entries()]
+  } catch {
+    return found
+  }
+  const catalog = await dshModels(ctx)
+  for (const entry of entries) {
+    const id = entry.options?.id
+    if (typeof id !== 'string') continue
+    let effective
+    try {
+      effective = plain(entry.fiber?.effectiveConfig)
+    } catch {
+      continue
+    }
+    if (effective === undefined) continue
+    const providerName = stringOf(effective, 'providerName')
+    if (providerName !== '') {
+      const model = stringOf(effective, 'model')
+      const routed = stringOf(effective, 'modelProvider') !== ''
+      const candidates = [...new Set([
+        ...(Array.isArray(effective.candidates) ? effective.candidates.filter(name => typeof name === 'string' && name !== '') : []),
+        ...(routed ? catalog : []),
+        ...(model === '' ? [] : [model]),
+      ])]
+      found.set(id, {
+        id,
+        label: DISPLAY[providerName] ?? providerName,
+        provider: providerName,
+        toolName: '',
+        model,
+        candidates,
+        permissionMode: stringOf(effective, 'permissionMode'),
+        editable: 'model' in effective || 'permissionMode' in effective,
+      })
+      continue
+    }
+    const provider = stringOf(effective, 'provider')
+    const toolName = stringOf(effective, 'toolName')
+    if (provider !== '' && toolName !== '') toolNames.set(provider, toolName)
+  }
+  const providers = [...found.values()].map(item => item.provider)
+  const codexIds = providers.includes('codex') ? await codexModels(ctx) : []
+  const claudeIds = providers.includes('claude-code') ? await claudeModels(ctx) : []
+  for (const item of found.values()) {
+    const toolName = toolNames.get(item.provider)
+    if (toolName !== undefined) item.toolName = toolName
+    const live = item.provider === 'codex' ? codexIds : item.provider === 'claude-code' ? claudeIds : []
+    if (live.length > 0) item.candidates = [...new Set([...(item.candidates ?? []), ...live])]
+  }
+  return found
+}
+
+/**
+ * Mirror the profile rows for the installed subagent providers.
+ * @param ctx - host context of this plugin.
+ * @param config - resolved config of this row.
+ */
+export function apply(ctx, config) {
+  const editor = ctx.get('configEditor')
+  const settings = ctx.get('settings')
+  // A profile without the configuration editor has nothing to write to.
+  if (editor === undefined || settings === undefined) return
+
+  // The configuration editor serializes writes through the hot-reload queue and
+  // refuses to start while that queue owns the current async context. A plugin
+  // loaded by the queue (an HMR reload) and its timers inherit that context, so
+  // the write runs outside it.
+  const als = ctx.get('hmr')?.executing
+  const outsideQueue = typeof als?.exit === 'function' ? fn => als.exit(fn) : fn => fn()
+
+  /** @returns the section as detached copies. */
+  const readSection = () => {
+    const value = config.providers.get()
+    return Array.isArray(value) ? value.map(item => ({ ...item })) : []
+  }
+
+  /** @param items - section to persist. */
+  const writeSection = async (items) => {
+    await settings.update(NS, { providers: items })
+  }
+
+  let lastSeen = JSON.stringify(readSection())
+  let busy = false
+  /** Consecutive passes whose row writes failed; the section is not reverted while it retries. */
+  let failStreak = 0
+  /** A pushed row restarts its provider; ignore the stale row values until it settles. */
+  let settleUntil = 0
+
+  /**
+   * Write one provider row's model and permission mode.
+   * @param item - desired settings.
+   * @param row - the provider as it currently runs, used to skip no-op writes.
+   * @returns whether the row changed.
+   */
+  const writeRow = async (item, row) => {
+    if (row?.editable === false) return false
+    const entry = editor.entries().find(candidate => candidate.options.id === item.id)
+    if (entry === undefined) return false
+    const current = plain(entry.options.config) ?? {}
+    const next = { ...current }
+    let changed = false
+    /** @param key - config field. @param desired - value from the section. @param effective - value in force. */
+    const settle = (key, desired, effective) => {
+      const value = typeof desired === 'string' ? desired.trim() : ''
+      if (value === effective) return
+      if (value === '') {
+        if (!Object.hasOwn(next, key)) return
+        Reflect.deleteProperty(next, key)
+      } else {
+        next[key] = value
+      }
+      changed = true
+    }
+    settle('model', item.model, row?.model ?? '')
+    settle('permissionMode', item.permissionMode, row?.permissionMode ?? '')
+    if (!changed) return false
+    await editor.edit(entry, () => next)
+    return true
+  }
+
+  /** One reconcile pass: discovery, then rows-to-section or section-to-rows. */
+  const pass = async () => {
+    const stored = readSection()
+    const discovered = await discover(ctx)
+    const known = new Set(stored.map(item => item.id))
+    const added = [...discovered.values()].filter(item => !known.has(item.id))
+    let section = stored
+    if (added.length > 0) {
+      section = [...stored, ...added.map(item => ({ ...item }))]
+      await writeSection(section)
+      lastSeen = JSON.stringify(section)
+    }
+    if (JSON.stringify(section) !== lastSeen) {
+      // The section is the user's intent: push it onto the provider rows.
+      let failures = 0
+      for (const item of section) {
+        try {
+          await writeRow(item, discovered.get(item.id))
+        } catch (error) {
+          failures += 1
+          ctx.logger?.warn?.(`subagent-manager: ${item.id} was not updated: ${String(error)}`)
+        }
+      }
+      if (failures === 0) {
+        failStreak = 0
+      } else if (failStreak < 2) {
+        // Retry the same intent before letting the rows win, so a transient
+        // rejection does not silently discard the user's edit.
+        failStreak += 1
+        return
+      } else {
+        failStreak = 0
+      }
+      lastSeen = JSON.stringify(section)
+      settleUntil = Date.now() + 3000
+      return
+    }
+    if (Date.now() < settleUntil) return
+    // Otherwise the rows are the truth: reflect them, so the page never lies.
+    let changed = false
+    const pulled = section.map((item) => {
+      const row = discovered.get(item.id)
+      if (row === undefined) return item
+      // Names the user added to the section survive; derived ones follow the row.
+      const candidates = [...new Set([...(item.candidates ?? []), ...(row.candidates ?? [])])]
+      if (item.model === row.model && item.permissionMode === row.permissionMode
+        && item.toolName === row.toolName && item.label === row.label
+        && item.editable === row.editable
+        && JSON.stringify(candidates) === JSON.stringify(item.candidates ?? [])) return item
+      changed = true
+      return {
+        ...item,
+        label: item.label || row.label,
+        toolName: row.toolName,
+        model: row.model,
+        candidates,
+        permissionMode: row.permissionMode,
+        editable: row.editable,
+      }
+    })
+    if (changed) {
+      await writeSection(pulled)
+      lastSeen = JSON.stringify(pulled)
+    }
+  }
+
+  const reconcile = async () => {
+    if (busy) return
+    busy = true
+    try {
+      await outsideQueue(pass)
+    } catch (error) {
+      ctx.logger?.warn?.(`subagent-manager: reconcile failed: ${String(error)}`)
+    } finally {
+      busy = false
+    }
+  }
+
+  ctx.effect(() => {
+    const timer = setInterval(() => { void reconcile() }, TICK_MS)
+    void reconcile()
+    return () => { clearInterval(timer) }
+  }, 'subagent-manager: provider mirror')
+
+}

@@ -1,0 +1,375 @@
+/**
+ * Subagent manager, browser half.
+ *
+ * Draws one page in the Web Plugins view listing every installed subagent
+ * provider as a compact card: the model and, where the provider has them, the
+ * non-interactive permission mode. Saving writes this row's volatile settings
+ * section; the host half pushes those values onto the provider rows.
+ *
+ * Plain lazy-CJS: no build step, React comes from the browser module table.
+ *
+ * @module @local/dsh-subagent-manager/client
+ */
+
+window.__ModuleLoader__.load({
+  id: '@local/dsh-subagent-manager',
+  factory(require) {
+    const React = require('react')
+    const h = React.createElement
+    /** Locale namespace owned by this page. */
+    const NS = 'subagentManager'
+
+    /** Chinese copy. */
+    const zh = {
+      title: '子智能体',
+      summary: '查看并修改已安装的子智能体（Codex、Claude Code、SmartWork 等）使用的模型与权限模式。',
+      intro: '每个提供方对应 profile 里的一条插件行，修改会写回该行并在下一次委派时生效。',
+      loading: '正在读取子智能体配置…',
+      unavailable: '当前 Host 没有提供可编辑的子智能体配置。',
+      empty: '没有发现子智能体提供方。',
+      model: '模型',
+      permission: '权限',
+      modelPlaceholder: '默认',
+      customModel: '自定义…',
+      useList: '列表',
+      save: '保存',
+      saving: '保存中…',
+      reset: '放弃',
+      saved: '已保存，约一秒后生效。',
+      refused: 'Host 拒绝了这次修改。',
+      failed: '写入失败，请重试。',
+      dirtyHint: '有未保存的修改',
+      notEditable: '由 preset 决定，不在此页配置',
+      footnote: '留空表示沿用提供方默认模型；进程内的 spawn / fork 由 Agent preset 组合。',
+      panelTitle: '子智能体',
+    }
+
+    /** English copy. */
+    const en = {
+      title: 'Subagents',
+      summary: 'Inspect and change the model and permission mode every installed subagent provider (Codex, Claude Code, SmartWork, …) runs with.',
+      intro: 'Each card is one plugin row in this profile; saving writes that row and applies to the next delegation.',
+      loading: 'Reading the subagent configuration…',
+      unavailable: 'This host does not expose an editable subagent configuration.',
+      empty: 'No subagent provider is installed.',
+      model: 'Model',
+      permission: 'Permissions',
+      modelPlaceholder: 'Default',
+      customModel: 'Custom…',
+      useList: 'List',
+      save: 'Save',
+      saving: 'Saving…',
+      reset: 'Discard',
+      saved: 'Saved — effective in about a second.',
+      refused: 'The host refused this change.',
+      failed: 'The write failed. Try again.',
+      dirtyHint: 'Unsaved changes',
+      notEditable: 'Composed by the preset; not configured here',
+      footnote: 'An empty model keeps the provider default; in-process spawn / fork come from the agent preset.',
+      panelTitle: 'Subagents',
+    }
+
+    /** Known permission modes per provider name. */
+    const PERMISSIONS = {
+      codex: ['never', 'approve-for-me', 'dangerously-bypass-approvals-and-sandbox'],
+      'claude-code': ['dontAsk', 'acceptEdits', 'auto', 'plan', 'bypassPermissions'],
+    }
+
+    /** Sentinel option that switches the model field to free text. */
+    const CUSTOM = '\u0000custom'
+
+    /** Compact card and control styling over host theme tokens. */
+    const css = {
+      page: { display: 'flex', flexDirection: 'column', gap: '8px', padding: '2px 0 6px' },
+      intro: { margin: 0, fontSize: '12px', lineHeight: '18px', color: 'var(--dsw-alias-label-secondary)' },
+      grid: {
+        display: 'grid', gap: '8px',
+        gridTemplateColumns: 'repeat(auto-fill, minmax(290px, 1fr))',
+      },
+      card: {
+        display: 'flex', flexDirection: 'column', gap: '8px', padding: '9px 11px',
+        borderRadius: '10px', border: '1px solid var(--dsw-alias-settings-card-stroke)',
+        background: 'var(--dsw-alias-settings-card-fill)', minWidth: 0,
+      },
+      head: { display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0 },
+      name: {
+        fontSize: '13px', fontWeight: 600, color: 'var(--dsw-alias-label-primary)',
+        overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+      },
+      badge: {
+        flexShrink: 0, fontSize: '10px', lineHeight: '16px', padding: '0 5px', borderRadius: '5px',
+        color: 'var(--dsw-alias-label-tertiary)', background: 'var(--dsw-alias-bg-layer-2)',
+      },
+      fields: { display: 'grid', gap: '8px', alignItems: 'end', gridTemplateColumns: '1fr' },
+      fieldsPaired: { display: 'grid', gap: '8px', alignItems: 'end', gridTemplateColumns: 'minmax(0, 1fr) auto' },
+      field: { display: 'flex', flexDirection: 'column', gap: '3px', minWidth: 0 },
+      label: { fontSize: '11px', lineHeight: '14px', color: 'var(--dsw-alias-label-tertiary)' },
+      control: {
+        height: '28px', padding: '0 8px', fontSize: '12px', borderRadius: '6px', minWidth: 0,
+        border: '1px solid var(--dsw-alias-border-l2)', background: 'var(--dsw-alias-bg-layer-1)',
+        color: 'var(--dsw-alias-label-primary)',
+      },
+      inline: { display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0 },
+      mini: {
+        flexShrink: 0, height: '28px', padding: '0 8px', fontSize: '11px', borderRadius: '6px',
+        cursor: 'pointer', border: '1px solid var(--dsw-alias-border-l2)',
+        background: 'transparent', color: 'var(--dsw-alias-label-secondary)',
+      },
+      muted: { margin: 0, fontSize: '11px', lineHeight: '16px', color: 'var(--dsw-alias-label-caption)' },
+      panelPage: {
+        display: 'flex', flexDirection: 'column', gap: '10px',
+        padding: '16px 20px 24px', maxWidth: '980px', boxSizing: 'border-box',
+      },
+      panelHead: { display: 'flex', flexDirection: 'column', gap: '2px' },
+      panelTitle: { margin: 0, fontSize: '15px', fontWeight: 600, color: 'var(--dsw-alias-label-primary)' },
+      footer: { display: 'flex', alignItems: 'center', gap: '8px', marginTop: '2px' },
+      status: { flex: 1, margin: 0, fontSize: '11px', color: 'var(--dsw-alias-label-tertiary)' },
+      primary: {
+        height: '28px', padding: '0 12px', fontSize: '12px', fontWeight: 500, borderRadius: '6px',
+        border: 'none', cursor: 'pointer', color: '#fff', fontWeight: 600,
+        // The host's own primary fill is the near-white brand colour; this
+        // palette blue stays readable with white text in both light and dark.
+        background: 'var(--dsw-static-deepseek-500, #4176e6)',
+        transition: 'filter 120ms ease',
+      },
+      secondary: {
+        height: '28px', padding: '0 12px', fontSize: '12px', borderRadius: '6px', cursor: 'pointer',
+        border: '1px solid var(--dsw-alias-border-l2)', background: 'transparent',
+        color: 'var(--dsw-alias-label-secondary)',
+      },
+    }
+
+    /**
+     * Card title: display name plus the profile row id.
+     * @param props - the provider and `t`.
+     * @returns the header element.
+     */
+    function CardHead(props) {
+      const { item } = props
+      const title = item.toolName ? `${item.id} · ${item.toolName}` : item.id
+      return h('header', { style: css.head, title },
+        h('span', { style: css.name }, item.label || item.provider || item.id),
+        h('code', { style: css.badge }, item.id),
+      )
+    }
+
+    /**
+     * One provider card: a compact model control and, when the provider has
+     * permission modes, a mode select beside it.
+     * @param props - the provider, the pending draft, the change sink, and `t`.
+     * @returns the card.
+     */
+    function ProviderCard(props) {
+      const { item, draft, onChange, t } = props
+      const modes = PERMISSIONS[item.provider] ?? PERMISSIONS[item.id] ?? []
+      const candidates = Array.isArray(item.candidates) ? item.candidates : []
+      const model = draft.model ?? item.model ?? ''
+      const permissionMode = draft.permissionMode ?? item.permissionMode ?? ''
+      if (item.editable === false) {
+        return h('section', { style: css.card },
+          h(CardHead, { item, t }),
+          h('p', { style: css.muted }, t('notEditable')),
+        )
+      }
+      const listed = candidates.includes(model)
+      const custom = draft.custom === true || !listed
+      const modelControl = candidates.length > 0 && !custom
+        ? h('select', {
+          style: css.control, value: model,
+          onChange: (event) => {
+            const value = event.target.value
+            if (value === CUSTOM) onChange(item.id, { model: '', custom: true })
+            else onChange(item.id, { model: value, custom: false })
+          },
+        },
+        candidates.map(name => h('option', { key: name, value: name }, name)),
+        h('option', { key: CUSTOM, value: CUSTOM }, t('customModel')),
+        )
+        : h('div', { style: css.inline },
+          h('input', {
+            style: { ...css.control, flex: 1 }, type: 'text', value: model, spellCheck: false,
+            placeholder: item.model || t('modelPlaceholder'),
+            onChange: (event) => { onChange(item.id, { model: event.target.value, custom: true }) },
+          }),
+          candidates.length > 0
+            ? h('button', {
+              type: 'button', style: css.mini, title: candidates.join(' / '),
+              onClick: () => { onChange(item.id, { model: candidates[0], custom: false }) },
+            }, t('useList'))
+            : null,
+        )
+      return h('section', { style: css.card },
+        h(CardHead, { item, t }),
+        h('div', { style: modes.length > 0 ? css.fieldsPaired : css.fields },
+          h('label', { style: css.field },
+            h('span', { style: css.label }, t('model')),
+            modelControl,
+          ),
+          modes.length > 0
+            ? h('label', { style: { ...css.field, gridColumn: 'auto' } },
+              h('span', { style: css.label }, t('permission')),
+              h('select', {
+                style: { ...css.control, width: '132px' }, value: permissionMode,
+                onChange: (event) => { onChange(item.id, { permissionMode: event.target.value }) },
+              }, modes.map(mode => h('option', { key: mode, value: mode }, mode))),
+            )
+            : null,
+        ),
+      )
+    }
+
+    /**
+     * The Plugins page entry: a summary line, or the compact card grid.
+     * @param props - slot props: `view`, the page's `form`, and `t`.
+     * @returns the rendered view.
+     */
+    function SubagentManagerItem(props) {
+      if (props.view === 'summary') return props.t('summary')
+      return h(PageContent, { t: props.t, form: props.form })
+    }
+
+    /**
+     * The compact card grid, shared by the Plugins page entry and the panel the
+     * sidebar entry opens.
+     * @param props - locale, the page's form, and whether it renders standalone.
+     * @returns the page body.
+     */
+    function PageContent(props) {
+      const { t, form, standalone } = props
+      const state = form === undefined ? undefined : form.state
+      const value = state === undefined ? undefined : state.value
+      const providers = value !== undefined && Array.isArray(value.providers) ? value.providers : []
+      const [drafts, setDrafts] = React.useState({})
+      const [saving, setSaving] = React.useState(false)
+      const [notice, setNotice] = React.useState(null)
+
+      const onChange = (id, patch) => {
+        setNotice(null)
+        setDrafts(previous => ({ ...previous, [id]: { ...previous[id], ...patch } }))
+      }
+      const dirty = providers.some((item) => {
+        const draft = drafts[item.id] ?? {}
+        if (typeof draft.model === 'string' && draft.model !== item.model) return true
+        return typeof draft.permissionMode === 'string' && draft.permissionMode !== item.permissionMode
+      })
+
+      const onSave = async () => {
+        if (form === undefined) return
+        setSaving(true)
+        setNotice(null)
+        const next = providers.map((item) => {
+          const draft = drafts[item.id] ?? {}
+          const merged = { ...item }
+          if (typeof draft.model === 'string') merged.model = draft.model
+          if (typeof draft.permissionMode === 'string') merged.permissionMode = draft.permissionMode
+          return merged
+        })
+        try {
+          const accepted = await form.mutate([{ op: 'set', path: ['providers'], value: next }], state.revision)
+          setNotice(accepted ? 'saved' : 'refused')
+          if (accepted) setDrafts({})
+        } catch {
+          setNotice('failed')
+        } finally {
+          setSaving(false)
+        }
+      }
+
+      const body = []
+      body.push(h('p', { key: 'intro', style: css.intro }, t('intro')))
+      if (form === undefined) {
+        body.push(h('p', { key: 'state', style: css.muted }, state?.status === 'loading' ? t('loading') : t('unavailable')))
+      } else if (providers.length === 0) {
+        body.push(h('p', { key: 'state', style: css.muted }, state.status === 'loading' ? t('loading') : t('empty')))
+      } else {
+        body.push(h('div', { key: 'grid', style: css.grid },
+          providers.map(item => h(ProviderCard, {
+            key: item.id, item, draft: drafts[item.id] ?? {}, onChange, t,
+          })),
+        ))
+      }
+      body.push(h('div', { key: 'footer', style: css.footer },
+        h('p', { style: css.status }, notice !== null ? t(notice) : dirty ? t('dirtyHint') : ''),
+        h('button', {
+          type: 'button', style: css.secondary, disabled: !dirty || saving,
+          onClick: () => { setDrafts({}); setNotice(null) },
+        }, t('reset')),
+        h('button', {
+          type: 'button',
+          style: { ...css.primary, opacity: !dirty || saving || form === undefined ? 0.55 : 1 },
+          disabled: !dirty || saving || form === undefined,
+          onMouseEnter: (event) => { event.currentTarget.style.filter = 'brightness(1.1)' },
+          onMouseLeave: (event) => { event.currentTarget.style.filter = 'none' },
+          onClick: () => { void onSave() },
+        }, saving ? t('saving') : t('save')),
+      ))
+      body.push(h('p', { key: 'footnote', style: css.muted }, t('footnote')))
+      if (standalone) {
+        body.unshift(h('header', { key: 'head', style: css.panelHead },
+          h('h2', { style: css.panelTitle }, t('panelTitle')),
+        ))
+      }
+      return h('div', { style: standalone ? css.panelPage : css.page }, body)
+    }
+
+    /**
+     * Sidebar glyph for the panel entry; the sidebar owns the button, label,
+     * and selected state around it.
+     * @param props - the requested edge.
+     * @returns the icon.
+     */
+    function PanelIcon(props) {
+      const size = typeof props.size === 'number' ? props.size : 20
+      const line = { stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', fill: 'none' }
+      return h('svg', { viewBox: '0 0 20 20', width: size, height: size, 'aria-hidden': true, style: { display: 'block' } },
+        h('circle', { cx: 10, cy: 3.6, r: 2, fill: 'currentColor' }),
+        h('path', { ...line, d: 'M10 5.6v2' }),
+        h('path', { ...line, d: 'M10 7.6C7 7.6 5 9.4 5 11.6' }),
+        h('path', { ...line, d: 'M10 7.6c3 0 5 1.8 5 4' }),
+        h('rect', { ...line, x: 2.2, y: 11.4, width: 5.6, height: 5.6, rx: 1.6 }),
+        h('rect', { ...line, x: 7.2, y: 11.4, width: 5.6, height: 5.6, rx: 1.6 }),
+        h('rect', { ...line, x: 12.2, y: 11.4, width: 5.6, height: 5.6, rx: 1.6 }),
+      )
+    }
+
+    return {
+      inject: ['slots', 'locale', 'configForms'],
+      apply(ctx) {
+        const t = ctx.locale.bind(NS)
+        const service = ctx.configForms.get('subagent-manager')
+        ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'subagent-manager: dictionaries')
+        // The Plugins page hands its own form down; the standalone panel reads the
+        // same namespace from the settings service.
+        const subscribe = listener => service.subscribe(listener)
+        const getSnapshot = () => service.getSnapshot()
+        function PanelPage(props) {
+          const state = React.useSyncExternalStore(subscribe, getSnapshot)
+          return h(PageContent, {
+            t,
+            form: { state, mutate: (ops, revision) => service.mutate(ops, revision) },
+            standalone: true,
+          })
+        }
+        ctx.effect(() => ctx.slots.inject('plugins.item', () => ctx.slots.register({
+          name: 'plugins.item',
+          id: 'subagent-manager',
+          order: 50,
+          label: () => t('title'),
+          locale: NS,
+        }, SubagentManagerItem)), 'subagent-manager: page')
+        ctx.effect(() => ctx.slots.inject('main', () => ctx.slots.register({
+          name: 'main',
+          key: 'subagent-manager',
+          locale: NS,
+        }, PanelPage)), 'subagent-manager: panel')
+        ctx.effect(() => ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+          name: 'sidebar.panellist',
+          id: 'subagent-manager',
+          order: 60,
+          label: () => t('panelTitle'),
+          locale: NS,
+        }, PanelIcon)), 'subagent-manager: sidebar entry')
+      },
+    }
+  },
+})
