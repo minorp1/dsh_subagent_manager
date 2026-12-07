@@ -14,7 +14,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 /** Domain name owned by this bundle. */
-const DOMAIN = 'subagent-session-mode'
+const DOMAIN = 'subagent_session_mode'
 
 /** Candidate install roots, so the bundled packages can be imported by absolute URL. */
 export function installRoots() {

@@ -13,6 +13,7 @@
  * @module @local/dsh-subagent-manager
  */
 
+import { appendFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { claudeModels } from './claude-catalog.js'
@@ -259,6 +260,8 @@ export function apply(ctx, config) {
   }
 
   // Per-Session mode records: native, one route, or a chosen set of routes.
+  const trace = (line) => { try { appendFileSync('/tmp/sm-mode.trace', `${new Date().toISOString()} ${line}\n`) } catch { /* diagnostic */ } }
+  trace(`apply: storageDomain=${ctx.get('storageDomain') !== undefined} commands=${ctx.get('commands') !== undefined} loaderCommands=${ctx.root?.loader !== undefined}`)
   if (ctx.get('storageDomain') !== undefined) {
     void openSessionModes(ctx).then((modes) => {
       ctx.effect(() => () => { void modes.close() }, 'subagent-manager: session modes')
@@ -301,7 +304,8 @@ export function apply(ctx, config) {
           },
         }), 'subagent-manager: mode command')
       })
-    }).catch((error) => {
+    }).then(() => { trace('modes opened, command registered') }).catch((error) => {
+      trace(`modes failed: ${String(error?.stack ?? error).slice(0, 600)}`)
       ctx.logger?.warn?.(`subagent-manager: session mode storage unavailable: ${String(error)}`)
     })
   }
