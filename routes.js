@@ -181,6 +181,7 @@ export function createCodexRoute(options) {
     imageRequestPricing: () => undefined,
     imageRequestTarget: (_provider, _model, image) => ({ width: image.width, height: image.height, maxBytes: image.bytes }),
     async listModels(provider) {
+      await refreshGateway()
       const { fallbackModels } = settings()
       let entryPath
       try {
@@ -188,7 +189,7 @@ export function createCodexRoute(options) {
       } catch {
         return fallbackModels.map(id => ({ provider, id, name: id }))
       }
-      const models = await codexModels(entryPath).catch(() => [])
+      const models = await codexModels(entryPath, gateway.current).catch(() => [])
       const list = models.length > 0 ? models : fallbackModels.map(id => ({ id, name: id }))
       return list.map(model => ({ provider, id: model.id, name: model.name }))
     },

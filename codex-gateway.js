@@ -138,3 +138,61 @@ export function gatewaySpawn(gateway) {
     env: { OPENAI_API_KEY: gateway.token },
   }
 }
+
+/**
+ * Models the gateway accepts but does not advertise.
+ *
+ * The catalogue endpoint hides a few ids that the `/responses` route serves
+ * anyway, verified against this deployment; they are offered only while a
+ * gateway is active, because the ChatGPT account route rejects them.
+ */
+export const HIDDEN_MODELS = ['gpt-6.2-sol', 'gpt-6.2-astra']
+
+/** Gateway ids that exist for internal automation and cannot hold a chat. */
+const INTERNAL_MODELS = new Set(['codex-auto-review'])
+
+/**
+ * Advertised gateway models.
+ * @param gateway - result of {@link resolveCodexGateway}.
+ * @returns `{ id, name }` entries in catalogue order.
+ */
+export async function gatewayModels(gateway) {
+  if (gateway === undefined) return []
+  const response = await fetch(`${gateway.baseUrl.replace(/\/+$/, '')}/models?client_version=${CLIENT_VERSION}`, {
+    headers: { authorization: `Bearer ${gateway.token}` },
+    signal: AbortSignal.timeout(5000),
+  })
+  if (!response.ok) return []
+  const body = await response.json()
+  const models = Array.isArray(body?.models) ? body.models : []
+  return models.flatMap((model) => {
+    const id = typeof model?.slug === 'string' ? model.slug : model?.id
+    if (typeof id !== 'string' || id === '' || INTERNAL_MODELS.has(id)) return []
+    const name = typeof model?.display_name === 'string' && model.display_name !== '' ? model.display_name : id
+    return [{ id, name }]
+  })
+}
+
+/**
+ * Merge catalogues into one offerable list.
+ * @param gateway - live gateway, or undefined when the route uses the account.
+ * @param listed - models reported by the gateway or the app-server.
+ * @returns deduplicated `{ id, name }` entries, hidden ids last.
+ */
+export function mergeCatalogue(gateway, listed) {
+  const seen = new Set()
+  const merged = []
+  for (const model of listed) {
+    if (seen.has(model.id)) continue
+    seen.add(model.id)
+    merged.push(model)
+  }
+  if (gateway !== undefined) {
+    for (const id of HIDDEN_MODELS) {
+      if (seen.has(id)) continue
+      seen.add(id)
+      merged.push({ id, name: `${id} (gateway)` })
+    }
+  }
+  return merged
+}

@@ -11,6 +11,7 @@
  */
 
 import { spawn } from 'node:child_process'
+import { gatewayModels, mergeCatalogue, resolveCodexGateway } from './codex-gateway.js'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 
@@ -125,8 +126,14 @@ export async function codexModels(ctx) {
   } catch {
     return cached.ids
   }
-  const ids = await query(entry).catch(() => undefined)
+  const gateway = await resolveCodexGateway().catch(() => undefined)
+  const listed = gateway === undefined
+    ? []
+    : await gatewayModels(gateway).catch(() => [])
+  const ids = listed.length > 0
+    ? mergeCatalogue(gateway, listed).map(model => model.id)
+    : mergeCatalogue(gateway, await query(entry).catch(() => []).then(list => (list ?? []).map(id => ({ id, name: id })))).map(model => model.id)
   // A failed lookup still backs off: retrying on every tick would respawn the CLI.
-  cached = { at: Date.now(), ids: ids ?? cached.ids }
+  cached = { at: Date.now(), ids: ids.length > 0 ? ids : cached.ids }
   return cached.ids
 }

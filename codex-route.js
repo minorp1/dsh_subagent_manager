@@ -9,6 +9,7 @@
  */
 
 import { spawn } from 'node:child_process'
+import { gatewayModels, mergeCatalogue } from './codex-gateway.js'
 
 /** Cached catalogue answer and the moment it was fetched. */
 const catalogue = { at: 0, models: [] }
@@ -18,8 +19,12 @@ const catalogue = { at: 0, models: [] }
  * @param entry - absolute CLI entry path.
  * @returns `{ id, name }` entries in catalogue order.
  */
-export async function codexModels(entry) {
-  if (Date.now() - catalogue.at < 600_000) return catalogue.models
+export async function codexModels(entry, gateway) {
+  if (gateway !== undefined) {
+    const listed = await gatewayModels(gateway).catch(() => [])
+    if (listed.length > 0) return mergeCatalogue(gateway, listed)
+  }
+  if (Date.now() - catalogue.at < 600_000) return mergeCatalogue(gateway, catalogue.models)
   const child = spawn(process.execPath, [entry, 'app-server', '--stdio'], {
     env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
     stdio: ['pipe', 'pipe', 'pipe'],
@@ -88,5 +93,5 @@ export async function codexModels(entry) {
   })
   catalogue.at = Date.now()
   catalogue.models = models
-  return models
+  return mergeCatalogue(gateway, models)
 }
