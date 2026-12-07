@@ -11,6 +11,17 @@ The model selector is the switch:
 
 The page shows both modes and the Codex route's approval policy. Switching the model back is all it takes to change modes; the transcript is shared.
 
+## Resident Codex threads
+
+A Session that selects a Codex route keeps one app-server process and thread
+warm, so a follow-up turn submits only the new user message instead of the whole
+transcript. The thread is dropped and re-seeded from the transcript when the
+Session changes model, working directory, or approval mode, after a turn fails,
+or after 20 idle minutes.
+
+`/tmp/codex-usage.log` records each turn's input, cached input, and output
+tokens, so the saving is measurable rather than assumed.
+
 ## Session modes
 
 A Session keeps one of three modes, stored in this plugin's own storage domain

@@ -14,7 +14,8 @@
 
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
-import { codexModels, codexTurn } from './codex-route.js'
+import { createCodexPool } from './codex-thread.js'
+import { codexModels } from './codex-route.js'
 
 /** Provider route registered on the LLM seam. */
 export const PROVIDER = 'codex'
@@ -60,7 +61,7 @@ function blocksText(content) {
  * @param messages - ordered request messages.
  * @returns the prompt body.
  */
-export function renderPrompt(messages) {
+export function renderTurns(messages) {
   const turns = []
   for (const message of messages ?? []) {
     // The harness system prompt describes tools this route does not expose.
@@ -69,7 +70,67 @@ export function renderPrompt(messages) {
     if (text === '') continue
     turns.push(`${ROLE_LABELS[message.role] ?? message.role}：${text}`)
   }
-  return `${PREAMBLE}\n\n${turns.join('\n\n')}`
+  return turns
+}
+
+/**
+ * Render the whole transcript as one seeding prompt.
+ * @param messages - ordered request messages.
+ * @returns the prompt body.
+ */
+export function renderPrompt(messages) {
+  return `${PREAMBLE}\n\n${renderTurns(messages).join('\n\n')}`
+}
+
+/**
+ * Remember which transcript entries a warm thread already holds.
+ *
+ * A resident thread only needs what it has not been told yet; the fingerprint
+ * list proves the earlier entries are unchanged, so anything else means the
+ * Session edited, forked, or retried and the thread must be re-seeded.
+ * @returns the tracker handle.
+ */
+function createTranscriptTracker() {
+  const seen = new Map()
+
+  /**
+   * @param turn - one rendered transcript entry.
+   * @returns a short stable fingerprint.
+   */
+  const fingerprint = (turn) => {
+    let hash = 0
+    for (let index = 0; index < turn.length; index += 1) {
+      hash = (hash * 31 + turn.charCodeAt(index)) | 0
+    }
+    return `${turn.length}:${hash}`
+  }
+
+  return {
+    /**
+     * @param key - Session identity.
+     * @param turns - the whole transcript as rendered entries.
+     * @returns the unread tail, or undefined when the thread cannot be reused.
+     */
+    delta(key, turns) {
+      const previous = seen.get(key)
+      if (previous === undefined || previous.length >= turns.length) return undefined
+      for (let index = 0; index < previous.length; index += 1) {
+        if (previous[index] !== fingerprint(turns[index])) return undefined
+      }
+      return turns.slice(previous.length).join('\n\n')
+    },
+    /**
+     * @param key - Session identity.
+     * @param turns - the transcript the thread now holds.
+     */
+    commit(key, turns) {
+      seen.set(key, turns.map(fingerprint))
+    },
+    /** @param key - Session identity. */
+    forget(key) {
+      seen.delete(key)
+    },
+  }
 }
 
 /**
@@ -136,6 +197,11 @@ export function createCodexRoute(options) {
     },
   }
 
+  const tracker = createTranscriptTracker()
+  const pool = createCodexPool({ approvalMode: () => settings().approvalMode })
+  ctx.effect(() => () => { pool.dispose() }, 'subagent-manager: codex threads')
+  let ephemeralCount = 0
+
   /**
    * Stream one agent turn as harness chunks.
    * @param request - the assembled model request.
@@ -149,25 +215,44 @@ export function createCodexRoute(options) {
     } catch (error) {
       throw new Error(`codex route is unavailable: ${String(error?.message ?? error)}`)
     }
-    const prompt = renderPrompt(request.messages)
-    if (prompt.trim() === PREAMBLE) throw new Error('codex route received no user text to answer')
+    const turns = renderTurns(request.messages)
+    if (turns.length === 0) throw new Error('codex route received no user text to answer')
+    const cwd = workingDirectory(request.sessionId)
+    const model = typeof request.model === 'string' ? request.model : ''
+    const sessionId = request.sessionId
+    const durable = typeof sessionId === 'string' && sessionId !== ''
+    const key = durable ? sessionId : `ephemeral:${ephemeralCount++}`
+    // A warm thread only needs what it has not been told yet; anything else
+    // re-seeds it from the whole transcript.
+    const delta = durable && pool.warm(key, { cwd, model, approvalMode }) ? tracker.delta(key, turns) : undefined
+    if (durable && delta === undefined) {
+      pool.drop(key)
+      tracker.forget(key)
+    }
+    const prompt = delta ?? renderPrompt(request.messages)
     let open = false
     let text = ''
-    for await (const event of codexTurn({
-      entry: entryPath,
-      cwd: workingDirectory(request.sessionId),
-      model: typeof request.model === 'string' ? request.model : '',
-      approvalMode,
-      prompt,
-      signal: request.signal,
-    })) {
-      if (event.type !== 'text') continue
-      if (!open) {
-        open = true
-        yield { type: 'block-start', index: 0, blockType: 'text' }
+    try {
+      for await (const event of pool.turn({
+        key,
+        entry: entryPath,
+        cwd,
+        model,
+        approvalMode,
+        prompt,
+        signal: request.signal,
+      })) {
+        if (event.type !== 'text') continue
+        if (!open) {
+          open = true
+          yield { type: 'block-start', index: 0, blockType: 'text' }
+        }
+        text += event.text
+        yield { type: 'text-delta', index: 0, text: event.text }
       }
-      text += event.text
-      yield { type: 'text-delta', index: 0, text: event.text }
+      if (durable) tracker.commit(key, turns)
+    } finally {
+      if (!durable) pool.drop(key)
     }
     if (!open) yield { type: 'block-start', index: 0, blockType: 'text' }
     yield { type: 'block-end', index: 0, block: { type: 'text', text } }
