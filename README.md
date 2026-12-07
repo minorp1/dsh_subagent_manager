@@ -11,6 +11,26 @@ The model selector is the switch:
 
 The page shows both modes and the Codex route's approval policy. Switching the model back is all it takes to change modes; the transcript is shared.
 
+## Session modes
+
+A Session keeps one of three modes, stored in this plugin's own storage domain
+(`subagent-session-mode`, never in the Session log):
+
+| Mode | Meaning |
+|---|---|
+| `native` | Nothing is forced; the harness model answers and every tool is available. |
+| `single` | One subagent route owns the Session: its replies, no harness model request. |
+| `multi` | The harness model orchestrates, delegating to the chosen subagents. |
+
+Set or inspect it from any Session with the `/mode` command:
+
+```
+/mode                                   → mode=native
+/mode single codex gpt-6-astra          → every turn answered by Codex
+/mode multi codex,claude-code           → main model delegates to those two
+/mode native                            → back to the normal Session
+```
+
 ## Where it lives
 
 Two entries open the same page:

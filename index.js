@@ -18,6 +18,7 @@ import { pathToFileURL } from 'node:url'
 import { claudeModels } from './claude-catalog.js'
 import { codexModels } from './codex-catalog.js'
 import { PROVIDER as ROUTE_PROVIDER, createCodexRoute } from './routes.js'
+import { openSessionModes } from './session-mode.js'
 
 /** Settings namespace of this page: the profile entry id of this row. */
 const NS = 'subagent-manager'
@@ -254,6 +255,54 @@ export function apply(ctx, config) {
     ctx.inject(['llm'], (child) => {
       const adapter = createCodexRoute({ ctx: child, profileDir, settings: readRouting })
       child.effect(() => child.llm.registerAdapter([ROUTE_PROVIDER], adapter), 'subagent-manager: codex route')
+    })
+  }
+
+  // Per-Session mode records: native, one route, or a chosen set of routes.
+  if (ctx.get('storageDomain') !== undefined) {
+    void openSessionModes(ctx).then((modes) => {
+      ctx.effect(() => () => { void modes.close() }, 'subagent-manager: session modes')
+      ctx.inject(['commands'], (child) => {
+        child.effect(() => child.commands.register({
+          name: 'mode',
+          description: 'Show or set this Session mode: native, single <route> [model], multi <route,route>',
+          input: { hint: 'native | single codex gpt-6-astra | multi codex,claude' },
+          handler: ({ agent, rawInput }) => {
+            const sessionId = agent.session?.id ?? agent.id
+            const parts = rawInput.trim().split(/\s+/).filter(Boolean)
+            const current = modes.get(sessionId)
+            if (parts.length === 0) {
+              const shown = current === undefined
+                ? 'native'
+                : current.mode === 'single'
+                  ? `single:${current.routes[0] ?? ''}${current.model === '' ? '' : `:${current.model}`}`
+                  : `multi:${current.routes.join(',')}`
+              return { kind: 'success', text: `mode=${shown}` }
+            }
+            const mode = parts[0]
+            if (mode === 'native') {
+              modes.put(sessionId, { mode: 'native', routes: [], model: '' })
+              return { kind: 'success', text: 'mode=native' }
+            }
+            if (mode === 'single') {
+              const route = parts[1]
+              if (route === undefined) return { kind: 'error', text: 'single needs a route: single codex|claude-code' }
+              const model = parts[2] ?? ''
+              modes.put(sessionId, { mode: 'single', routes: [route], model })
+              return { kind: 'success', text: `mode=single:${route}${model === '' ? '' : `:${model}`}` }
+            }
+            if (mode === 'multi') {
+              const routes = (parts[1] ?? '').split(',').map(name => name.trim()).filter(Boolean)
+              if (routes.length === 0) return { kind: 'error', text: 'multi needs routes: multi codex,claude-code' }
+              modes.put(sessionId, { mode: 'multi', routes, model: '' })
+              return { kind: 'success', text: `mode=multi:${routes.join(',')}` }
+            }
+            return { kind: 'error', text: `unknown mode "${mode}"; use native, single, or multi` }
+          },
+        }), 'subagent-manager: mode command')
+      })
+    }).catch((error) => {
+      ctx.logger?.warn?.(`subagent-manager: session mode storage unavailable: ${String(error)}`)
     })
   }
 

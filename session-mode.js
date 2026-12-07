@@ -1,0 +1,103 @@
+/**
+ * Per-Session mode records.
+ *
+ * The mode (`native`, `single`, `multi`) plus the chosen routes lives in a
+ * plugin-owned storage domain, not in the Session log: it is host-side
+ * companion state, it must survive a restart, and the model must never read
+ * it. Every write waits for the backend to persist before it resolves.
+ *
+ * @module @local/dsh-subagent-manager/session-mode
+ */
+
+import { createRequire } from 'node:module'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+
+/** Domain name owned by this bundle. */
+const DOMAIN = 'subagent-session-mode'
+
+/** Candidate install roots, so the bundled packages can be imported by absolute URL. */
+export function installRoots() {
+  const roots = []
+  for (const arg of process.argv.slice(1, 6)) {
+    if (typeof arg !== 'string' || !arg.startsWith('/')) continue
+    let dir = /\.(?:mjs|cjs|js)$/.test(arg) ? join(arg, '..') : arg
+    for (let depth = 0; depth < 5; depth += 1) {
+      roots.push(dir)
+      const up = join(dir, '..')
+      if (up === dir) break
+      dir = up
+    }
+  }
+  return roots
+}
+
+/**
+ * Resolve a package from the running installation.
+ * @param specifier - bare package specifier.
+ * @returns absolute file path, or undefined when absent.
+ */
+export function resolveFromInstall(specifier) {
+  const local = createRequire(import.meta.url)
+  try {
+    return local.resolve(specifier)
+  } catch {
+    // Linked bundles resolve from their workspace; fall through to the install.
+  }
+  for (const root of installRoots()) {
+    try {
+      return createRequire(join(root, 'package.json')).resolve(specifier)
+    } catch {
+      // Try the next root.
+    }
+  }
+  return undefined
+}
+
+/**
+ * @param specifier - bare package specifier.
+ * @returns the imported module.
+ */
+export function importFromInstall(specifier) {
+  const resolved = resolveFromInstall(specifier)
+  if (resolved === undefined) throw new Error(`cannot resolve ${specifier} from the running installation`)
+  return import(pathToFileURL(resolved).href)
+}
+
+/**
+ * Open the Session mode domain for this profile.
+ * @param ctx - host context of this plugin.
+ * @returns handle with synchronous reads and persistent writes.
+ */
+export async function openSessionModes(ctx) {
+  const storageDomain = await importFromInstall('@deepseek-ai/dsh-storage-domain')
+  const zod = await importFromInstall('zod')
+  const z = zod.z ?? zod.default?.z ?? zod.default
+  const spec = storageDomain.defineDomain({
+    name: DOMAIN,
+    version: 1,
+    tables: {
+      sessions: storageDomain.domainTable(z.object({
+        mode: z.enum(['native', 'single', 'multi']),
+        routes: z.array(z.string()),
+        model: z.string(),
+      })),
+    },
+  })
+  const domain = await ctx.storageDomain.open(spec)
+  const table = domain.table('sessions')
+  return {
+    /**
+     * @param sessionId - Session whose mode is asked for.
+     * @returns the stored record, or undefined when the Session kept the default.
+     */
+    get: sessionId => table.get(sessionId),
+    /**
+     * @param sessionId - Session being configured.
+     * @param record - complete record to persist.
+     */
+    put: (sessionId, record) => table.put(sessionId, record),
+    /** Release the domain handle. */
+    close: () => domain.close(),
+  }
+}
