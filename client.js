@@ -52,6 +52,16 @@ window.__ModuleLoader__.load({
       multiIntro: '主模型作为调度中心，下面的子智能体作为工具被派活。',
       collaborationTitle: '协作模式',
       collaborationBody: '选回默认模型后，主模型作为调度中心，通过上面的子智能体工具派任务；上下文由它写进任务简报。',
+      modeTitle: '这个会话由谁回答',
+      modeNative: '原生',
+      modeNativeHint: '当前模型直接回答，所有工具可用。',
+      modeSingle: '单路',
+      modeSingleHint: '只对接一个子智能体，它全权回答，主模型不参与。',
+      modeSingleNow: '当前',
+      modeMulti: '协作',
+      modeMultiHint: '主模型调度，按需把任务派给勾选的子智能体。',
+      modeApply: '应用到协作',
+      modeFailed: '切换失败',
     }
 
     /** English copy. */
@@ -87,6 +97,16 @@ window.__ModuleLoader__.load({
       multiIntro: 'The main model orchestrates, delegating through the subagents below.',
       collaborationTitle: 'Collaboration mode',
       collaborationBody: 'With the default model selected, the main model orchestrates and delegates through the subagent tools above, carrying the context it writes into each task brief.',
+      modeTitle: 'Who answers this Session',
+      modeNative: 'Native',
+      modeNativeHint: 'The selected model answers directly with every tool available.',
+      modeSingle: 'Direct',
+      modeSingleHint: 'One subagent answers everything; the harness model stays out.',
+      modeSingleNow: 'Current',
+      modeMulti: 'Team',
+      modeMultiHint: 'The harness model orchestrates and hands tasks to the checked subagents.',
+      modeApply: 'Use for team mode',
+      modeFailed: 'Switching failed',
     }
 
     /** Known permission modes per provider name. */
@@ -103,6 +123,51 @@ window.__ModuleLoader__.load({
 
     /** Compact card and control styling over host theme tokens. */
     const css = {
+      dockRoot: { position: 'relative', display: 'inline-flex' },
+      dockButton: {
+        display: 'inline-flex', alignItems: 'center', gap: '5px', height: '24px',
+        padding: '0 8px', borderRadius: '999px', cursor: 'pointer', fontSize: '12px',
+        color: 'var(--dsw-alias-label-secondary)', background: 'transparent',
+        border: '1px solid var(--dsw-alias-border-l1)', whiteSpace: 'nowrap',
+      },
+      dockCaret: { fontSize: '9px', opacity: 0.7 },
+      dockMenu: {
+        position: 'absolute', bottom: 'calc(100% + 6px)', left: 0, zIndex: 30,
+        display: 'flex', flexDirection: 'column', gap: '8px', width: '288px', padding: '10px',
+        borderRadius: '12px', border: '1px solid var(--dsw-alias-border-l1)',
+        background: 'var(--dsw-alias-bg-overlay, var(--dsw-alias-bg-base))',
+        boxShadow: '0 8px 24px rgba(0,0,0,0.18)',
+      },
+      dockMenuHead: { fontSize: '12px', fontWeight: 600, color: 'var(--dsw-alias-label-primary)' },
+      dockNotice: { margin: 0, fontSize: '11px', color: 'var(--dsw-alias-label-secondary)', lineHeight: '16px' },
+      modeRow: {
+        display: 'flex', alignItems: 'flex-start', gap: '8px', padding: '7px 8px', cursor: 'pointer',
+        borderRadius: '8px', border: '1px solid var(--dsw-alias-border-l1)', background: 'transparent',
+        color: 'var(--dsw-alias-label-primary)', textAlign: 'left',
+      },
+      modeRowText: { display: 'flex', flexDirection: 'column', gap: '2px' },
+      modeRowTitle: { fontSize: '12px', fontWeight: 600 },
+      modeRowHint: { fontSize: '11px', color: 'var(--dsw-alias-label-secondary)' },
+      modeGroup: { display: 'flex', flexDirection: 'column', gap: '5px' },
+      modeGroupHead: { display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', fontWeight: 600, color: 'var(--dsw-alias-label-primary)' },
+      modeGroupHint: { margin: 0, fontSize: '11px', lineHeight: '15px', color: 'var(--dsw-alias-label-secondary)' },
+      modeChips: { display: 'flex', flexWrap: 'wrap', gap: '5px' },
+      modeChip: {
+        padding: '3px 9px', borderRadius: '999px', cursor: 'pointer', fontSize: '11px',
+        border: '1px solid var(--dsw-alias-border-l1)', background: 'transparent',
+        color: 'var(--dsw-alias-label-secondary)',
+      },
+      modeChipOn: {
+        padding: '3px 9px', borderRadius: '999px', cursor: 'pointer', fontSize: '11px',
+        border: '1px solid var(--dsw-static-deepseek-500, #4176e6)',
+        background: 'var(--dsw-static-deepseek-500, #4176e6)', color: '#fff',
+      },
+      modeApply: {
+        alignSelf: 'flex-start', padding: '3px 10px', borderRadius: '6px', cursor: 'pointer',
+        fontSize: '11px', border: '1px solid var(--dsw-alias-border-l1)',
+        background: 'transparent', color: 'var(--dsw-alias-label-primary)',
+      },
+      modeNote: { margin: 0, fontSize: '11px', color: 'var(--dsw-alias-label-secondary)' },
       page: { display: 'flex', flexDirection: 'column', gap: '8px', padding: '2px 0 6px' },
       intro: { margin: 0, fontSize: '12px', lineHeight: '18px', color: 'var(--dsw-alias-label-secondary)' },
       grid: {
@@ -418,8 +483,185 @@ window.__ModuleLoader__.load({
       )
     }
 
+
+    /**
+     * Parse the answer of `/agents` into the three-field mode record.
+     * @param text - command result text, `mode=…`.
+     * @returns `{ kind, route, model, routes }`.
+     */
+    function parseMode(text) {
+      const body = String(text ?? '').trim().replace(/^mode=/, '')
+      if (body.startsWith('single:')) {
+        const [, route, ...rest] = body.split(':')
+        return { kind: 'single', route: route ?? '', model: rest.join(':'), routes: [] }
+      }
+      if (body.startsWith('multi:')) {
+        const routes = body.slice(6).split(',').filter(Boolean)
+        return { kind: 'multi', route: '', model: '', routes }
+      }
+      return { kind: 'native', route: '', model: '', routes: [] }
+    }
+
+    /** Glyph for one mode; the dock shows which mode the Session runs. */
+    function ModeGlyph(props) {
+      const line = { stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', fill: 'none' }
+      if (props.kind === 'single') {
+        return h('svg', { viewBox: '0 0 16 16', width: 14, height: 14, 'aria-hidden': true },
+          h('circle', { cx: 8, cy: 8, r: 4.2, ...line }),
+          h('circle', { cx: 8, cy: 8, r: 1.4, fill: 'currentColor' }),
+        )
+      }
+      if (props.kind === 'multi') {
+        return h('svg', { viewBox: '0 0 16 16', width: 14, height: 14, 'aria-hidden': true },
+          h('circle', { cx: 4, cy: 5, r: 1.8, ...line }),
+          h('circle', { cx: 12, cy: 5, r: 1.8, ...line }),
+          h('circle', { cx: 8, cy: 11.5, r: 1.8, ...line }),
+          h('path', { ...line, d: 'M5.2 6.3 7 10M10.8 6.3 9 10M5.8 5h4.4' }),
+        )
+      }
+      return h('svg', { viewBox: '0 0 16 16', width: 14, height: 14, 'aria-hidden': true },
+        h('path', { ...line, d: 'M8 2.4 9.6 6l3.6 1.6L9.6 9.2 8 12.8 6.4 9.2 2.8 7.6 6.4 6z' }),
+      )
+    }
+
+    /**
+     * The mode switch that sits in the composer dock: one button showing the
+     * Session's agent mode, opening a menu that writes the same `/agents`
+     * command the composer accepts.
+     * @param props - the bound Session id, the settings snapshot, and `t`.
+     * @returns the dock control.
+     */
+    function ModeDock(props) {
+      const { sessionId, t, providers } = props
+      const [mode, setMode] = React.useState({ kind: 'native', route: '', model: '', routes: [] })
+      const [open, setOpen] = React.useState(false)
+      const [busy, setBusy] = React.useState(false)
+      const [notice, setNotice] = React.useState('')
+      const [pickedRoutes, setPickedRoutes] = React.useState([])
+
+      /** @param text - result text. */
+      const readText = text => (typeof text === 'string' ? text : '')
+
+      /** Re-read the mode the Host has stored for this Session. */
+      const refresh = React.useCallback(async () => {
+        if (sessionId === undefined) return
+        try {
+          const result = await ctx.remote.commands.execute(sessionId, '/agents', [])
+          setMode(parseMode(readText(result?.text ?? result?.result?.text)))
+        } catch {
+          // Leave the last known mode; the button still opens the menu.
+        }
+      }, [sessionId])
+
+      React.useEffect(() => { void refresh() }, [refresh])
+
+      /** @param line - command line to run. */
+      const run = async (line) => {
+        if (sessionId === undefined || busy) return
+        setBusy(true)
+        setNotice('')
+        try {
+          const result = await ctx.remote.commands.execute(sessionId, line, [])
+          const text = readText(result?.text ?? result?.result?.text ?? result?.message)
+          if (result?.ok === false) {
+            setNotice(text === '' ? t('modeFailed') : text)
+            return
+          }
+          setMode(parseMode(text))
+          setOpen(false)
+        } catch (error) {
+          setNotice(String(error?.message ?? error))
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      const label = mode.kind === 'single'
+        ? `${t('modeSingle')} · ${mode.route}${mode.model === '' ? '' : ` ${mode.model}`}`
+        : mode.kind === 'multi'
+          ? `${t('modeMulti')} · ${mode.routes.join(', ')}`
+          : t('modeNative')
+
+      const routes = providers.map(item => item.id)
+      const chosenSingle = mode.kind === 'single' ? mode.route : routes[0]
+      const singleProvider = providers.find(item => item.id === chosenSingle)
+      const modelOf = (item) => {
+        const candidate = Array.isArray(item?.candidates) ? item.candidates[0] : undefined
+        return item?.model !== undefined && item.model !== '' ? item.model : candidate
+      }
+
+      const rows = [
+        h('button', {
+          key: 'native', type: 'button', style: css.modeRow, onClick: () => { void run('/agents native') },
+        },
+          h(ModeGlyph, { kind: 'native' }),
+          h('span', { style: css.modeRowText },
+            h('strong', { style: css.modeRowTitle }, t('modeNative')),
+            h('span', { style: css.modeRowHint }, t('modeNativeHint')),
+          ),
+        ),
+        h('div', { key: 'single', style: css.modeGroup },
+          h('div', { style: css.modeGroupHead }, h(ModeGlyph, { kind: 'single' }), h('span', null, t('modeSingle'))),
+          h('p', { style: css.modeGroupHint }, t('modeSingleHint')),
+          h('div', { style: css.modeChips },
+            routes.map(route => h('button', {
+              key: route, type: 'button', disabled: busy,
+              style: mode.kind === 'single' && mode.route === route ? css.modeChipOn : css.modeChip,
+              onClick: () => {
+                const item = providers.find(entry => entry.id === route)
+                const model = modelOf(item) ?? ''
+                void run(`/agents single ${route}${model === '' ? '' : ` ${model}`}`)
+              },
+            }, route)),
+          ),
+          mode.kind === 'single'
+            ? h('p', { style: css.modeNote }, `${t('modeSingleNow')}：${mode.route} ${mode.model}`.trim())
+            : null,
+        ),
+        h('div', { key: 'multi', style: css.modeGroup },
+          h('div', { style: css.modeGroupHead }, h(ModeGlyph, { kind: 'multi' }), h('span', null, t('modeMulti'))),
+          h('p', { style: css.modeGroupHint }, t('modeMultiHint')),
+          h('div', { style: css.modeChips },
+            routes.map(route => h('button', {
+              key: route, type: 'button',
+              style: pickedRoutes.includes(route) ? css.modeChipOn : css.modeChip,
+              onClick: () => setPickedRoutes(current => current.includes(route)
+                ? current.filter(name => name !== route)
+                : [...current, route]),
+            }, route)),
+          ),
+          h('button', {
+            type: 'button', disabled: busy || pickedRoutes.length === 0,
+            style: { ...css.modeApply, opacity: pickedRoutes.length === 0 ? 0.5 : 1 },
+            onClick: () => { void run(`/agents multi ${pickedRoutes.join(',')}`) },
+          }, t('modeApply')),
+        ),
+      ]
+
+      return h('div', { style: css.dockRoot },
+        open
+          ? h('div', { style: css.dockMenu, role: 'dialog', 'aria-label': t('modeTitle') },
+            h('div', { style: css.dockMenuHead }, t('modeTitle')),
+            notice === '' ? null : h('p', { style: css.dockNotice }, notice),
+            rows,
+          )
+          : null,
+        h('button', {
+          type: 'button',
+          style: css.dockButton,
+          'aria-haspopup': 'dialog',
+          'aria-expanded': open,
+          onClick: () => { setOpen(value => !value); if (!open) void refresh() },
+        },
+          h(ModeGlyph, { kind: mode.kind }),
+          h('span', null, label),
+          h('span', { style: css.dockCaret }, '▾'),
+        ),
+      )
+    }
+
     return {
-      inject: ['slots', 'locale', 'configForms'],
+      inject: ['slots', 'locale', 'configForms', 'remote.commands'],
       apply(ctx) {
         const t = ctx.locale.bind(NS)
         const service = ctx.configForms.get('subagent-manager')
@@ -448,6 +690,25 @@ window.__ModuleLoader__.load({
           key: 'subagent-manager',
           locale: NS,
         }, PanelPage)), 'subagent-manager: panel')
+        ctx.effect(() => ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
+          name: 'conversation.composer.dock',
+          id: 'subagent-mode',
+          order: 20,
+          locale: NS,
+          // A session-scoped list hands its id to `inject`, which is the only
+          // way a dock contribution learns which Session it belongs to.
+          inject: sessionId => ({
+            props: {
+              sessionId,
+              t,
+              providers: (service.getSnapshot()?.value?.providers ?? []).map(item => ({
+                id: item.id,
+                model: item.model,
+                candidates: Array.isArray(item.candidates) ? item.candidates : [],
+              })),
+            },
+          }),
+        }, ModeDock)), 'subagent-manager: mode dock')
         ctx.effect(() => ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
           name: 'sidebar.panellist',
           id: 'subagent-manager',

@@ -2,5 +2,17 @@
   "meta": {
     "title": "Subagent manager",
     "description": "See every installed subagent provider (Codex, Claude Code, SmartWork, …) on one Plugins page, change the model and permission mode it runs with, and write the change back onto its profile row."
+  },
+  "strings": {
+    "modeTitle": "Who answers this Session",
+    "modeNative": "Native",
+    "modeNativeHint": "The selected model answers directly with every tool available.",
+    "modeSingle": "Direct",
+    "modeSingleHint": "One subagent answers everything; the harness model stays out.",
+    "modeSingleNow": "Current",
+    "modeMulti": "Team",
+    "modeMultiHint": "The harness model orchestrates and hands tasks to the checked subagents.",
+    "modeApply": "Use for team mode",
+    "modeFailed": "Switching failed"
   }
 }

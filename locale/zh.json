@@ -2,5 +2,17 @@
   "meta": {
     "title": "子智能体管理",
     "description": "在插件页集中查看已安装的子智能体提供方（Codex、Claude Code、SmartWork 等），修改它们使用的模型与权限模式，并写回 profile 的插件行。"
+  },
+  "strings": {
+    "modeTitle": "这个会话由谁回答",
+    "modeNative": "原生",
+    "modeNativeHint": "当前模型直接回答，所有工具可用。",
+    "modeSingle": "单路",
+    "modeSingleHint": "只对接一个子智能体，它全权回答，主模型不参与。",
+    "modeSingleNow": "当前",
+    "modeMulti": "协作",
+    "modeMultiHint": "主模型调度，按需把任务派给勾选的子智能体。",
+    "modeApply": "应用到协作",
+    "modeFailed": "切换失败"
   }
 }
