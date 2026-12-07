@@ -285,6 +285,15 @@ export function apply(ctx, config) {
             const mode = parts[0]
             if (mode === 'native') {
               await modes.put(sessionId, { mode: 'native', routes: [], model: '' })
+              const controller = ctx.get('sessionController')
+              const fallback = ctx.get('agentDefaultModel')?.currentSelection?.()
+              if (controller?.selectModel !== undefined && fallback !== undefined) {
+                try {
+                  await controller.selectModel({ sessionId, provider: fallback.provider, model: fallback.model })
+                } catch {
+                  // The stored mode is enough; a stale route is reported by the next request.
+                }
+              }
               return { kind: 'success', text: 'mode=native' }
             }
             if (mode === 'single') {
@@ -292,6 +301,17 @@ export function apply(ctx, config) {
               if (route === undefined) return { kind: 'error', text: 'single needs a route: single codex|claude-code' }
               const model = parts[2] ?? ''
               await modes.put(sessionId, { mode: 'single', routes: [route], model })
+              // Switching is what makes the mode real: the Session's next request
+              // goes to that route instead of the harness model.
+              const controller = ctx.get('sessionController')
+              if (controller?.selectModel === undefined) {
+                return { kind: 'error', text: `mode stored, but this host exposes no model selection: single:${route}` }
+              }
+              try {
+                await controller.selectModel({ sessionId, provider: route, model })
+              } catch (error) {
+                return { kind: 'error', text: `mode stored, but switching failed: ${String(error?.message ?? error)}` }
+              }
               return { kind: 'success', text: `mode=single:${route}${model === '' ? '' : `:${model}`}` }
             }
             if (mode === 'multi') {
