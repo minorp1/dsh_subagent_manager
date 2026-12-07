@@ -286,21 +286,47 @@ export function apply(ctx, config) {
             if (mode === 'native') {
               await modes.put(sessionId, { mode: 'native', routes: [], model: '' })
               const controller = ctx.get('sessionController')
-              const fallback = ctx.get('agentDefaultModel')?.currentSelection?.()
-              if (controller?.selectModel !== undefined && fallback !== undefined) {
-                try {
-                  await controller.selectModel({ sessionId, provider: fallback.provider, model: fallback.model })
-                } catch {
-                  // The stored mode is enough; a stale route is reported by the next request.
-                }
+              const previous = current?.previousProvider === undefined
+                ? undefined
+                : { provider: current.previousProvider, model: current.previousModel ?? '' }
+              if (previous === undefined) {
+                return { kind: 'success', text: 'mode=native (no saved model; pick one in the model selector)' }
               }
-              return { kind: 'success', text: 'mode=native' }
+              if (controller?.selectModel === undefined) {
+                return { kind: 'error', text: 'mode=native stored, but this host exposes no model selection' }
+              }
+              try {
+                await controller.selectModel({
+                  sessionId,
+                  provider: previous.provider,
+                  model: previous.model,
+                  ...current.previousReasoningEffort === undefined
+                    ? {}
+                    : { reasoningEffort: current.previousReasoningEffort },
+                })
+              } catch (error) {
+                return { kind: 'error', text: `mode=native stored, but restoring failed: ${String(error?.message ?? error)}` }
+              }
+              return { kind: 'success', text: `mode=native:${previous.provider}/${previous.model}` }
             }
             if (mode === 'single') {
               const route = parts[1]
               if (route === undefined) return { kind: 'error', text: 'single needs a route: single codex|claude-code' }
               const model = parts[2] ?? ''
-              await modes.put(sessionId, { mode: 'single', routes: [route], model })
+              const before = ctx.get('agentDefaultModel')?.currentSelection?.()
+              const snapshot = before !== undefined && before.provider !== route
+                ? {
+                    previousProvider: before.provider,
+                    previousModel: before.model,
+                    ...before.reasoningEffort === undefined ? {} : { previousReasoningEffort: before.reasoningEffort },
+                  }
+                : {
+                    // A repeated switch keeps the earlier snapshot.
+                    ...current?.previousProvider === undefined ? {} : { previousProvider: current.previousProvider },
+                    ...current?.previousModel === undefined ? {} : { previousModel: current.previousModel },
+                    ...current?.previousReasoningEffort === undefined ? {} : { previousReasoningEffort: current.previousReasoningEffort },
+                  }
+              await modes.put(sessionId, { mode: 'single', routes: [route], model, ...snapshot })
               // Switching is what makes the mode real: the Session's next request
               // goes to that route instead of the harness model.
               const controller = ctx.get('sessionController')
@@ -317,7 +343,14 @@ export function apply(ctx, config) {
             if (mode === 'multi') {
               const routes = (parts[1] ?? '').split(',').map(name => name.trim()).filter(Boolean)
               if (routes.length === 0) return { kind: 'error', text: 'multi needs routes: multi codex,claude-code' }
-              await modes.put(sessionId, { mode: 'multi', routes, model: '' })
+              await modes.put(sessionId, {
+                mode: 'multi',
+                routes,
+                model: '',
+                ...current?.previousProvider === undefined ? {} : { previousProvider: current.previousProvider },
+                ...current?.previousModel === undefined ? {} : { previousModel: current.previousModel },
+                ...current?.previousReasoningEffort === undefined ? {} : { previousReasoningEffort: current.previousReasoningEffort },
+              })
               return { kind: 'success', text: `mode=multi:${routes.join(',')}` }
             }
             return { kind: 'error', text: `unknown mode "${mode}"; use native, single, or multi` }

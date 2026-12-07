@@ -75,12 +75,18 @@ export async function openSessionModes(ctx) {
   const z = zod.z ?? zod.default?.z ?? zod.default
   const spec = storageDomain.defineDomain({
     name: DOMAIN,
-    version: 1,
+    version: 2,
+    compatibleVersions: [1],
     tables: {
       sessions: storageDomain.domainTable(z.object({
         mode: z.enum(['native', 'single', 'multi']),
         routes: z.array(z.string()),
         model: z.string(),
+        // Snapshot taken before a single route took over, so native mode can
+        // hand the Session back the model it had instead of the route.
+        previousProvider: z.string().optional(),
+        previousModel: z.string().optional(),
+        previousReasoningEffort: z.string().optional(),
       })),
     },
   })

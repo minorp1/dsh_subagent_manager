@@ -19,6 +19,9 @@ A Session keeps one of three modes, stored in this plugin's own storage domain
 | Mode | Meaning |
 |---|---|
 | `native` | Nothing is forced; the harness model answers and every tool is available. |
+
+Leaving `single` restores the model the Session had before the route took over:
+`/agents single` snapshots the current selection, `/agents native` replays it.
 | `single` | One subagent route owns the Session: its replies, no harness model request. |
 | `multi` | The harness model orchestrates, delegating to the chosen subagents. |
 
