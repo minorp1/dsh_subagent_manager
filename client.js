@@ -458,9 +458,6 @@ window.__ModuleLoader__.load({
       ))
       body.push(h('p', { key: 'footnote', style: css.muted }, t('footnote')))
       if (tab === 'multi') body.push(h('p', { key: 'collab', style: css.muted }, `${t('collaborationTitle')}：${t('collaborationBody')}`))
-      if (standalone && dockReport.length > 0) {
-        body.push(h('p', { key: 'dockReport', style: css.muted }, `输入框插槽：${dockReport.join(' · ')}`))
-      }
       if (standalone) {
         body.unshift(h('header', { key: 'head', style: css.panelHead },
           h('h2', { style: css.panelTitle }, t('panelTitle')),
@@ -667,7 +664,7 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'locale', 'configForms', 'remote.commands'],
+      inject: ['slots', 'locale', 'configForms'],
       apply(ctx) {
         const t = ctx.locale.bind(NS)
         const service = ctx.configForms.get('subagent-manager')
@@ -696,17 +693,16 @@ window.__ModuleLoader__.load({
           key: 'subagent-manager',
           locale: NS,
         }, PanelPage)), 'subagent-manager: panel')
-        // The composer exposes more than one dock slot across versions; each
-        // attempt is recorded so the panel can say which one took the entry.
-        const dockSlots = ['conversation.composer.dock', 'conversation.input.dock', 'conversation.composer.bar']
-        const mountDock = slotName => {
-          const register = () => ctx.slots.register({
-            name: slotName,
-            id: `subagent-mode-${slotName.replace(/\./g, '-')}`,
+        // Off until the composer slot contract is confirmed against this build:
+        // a guessed registration already cost one broken start, and the page and
+        // sidebar must not depend on it.
+        const DOCK_ENABLED = false
+        if (DOCK_ENABLED) try {
+          ctx.effect(() => ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
+            name: 'conversation.composer.dock',
+            id: 'subagent-mode',
             order: 20,
             locale: NS,
-            // A session-scoped list hands its id to `inject`, which is the only
-            // way a dock contribution learns which Session it belongs to.
             inject: sessionId => ({
               props: {
                 sessionId,
@@ -718,21 +714,10 @@ window.__ModuleLoader__.load({
                 })),
               },
             }),
-          }, ModeDock)
-          try {
-            const dispose = ctx.slots.inject(slotName, register)
-            dockReport.push(`${slotName}: ok`)
-            return dispose
-          } catch (error) {
-            dockReport.push(`${slotName}: ${String(error?.message ?? error).slice(0, 120)}`)
-            return undefined
-          }
-        }
-        for (const slotName of dockSlots) {
-          ctx.effect(() => {
-            const dispose = mountDock(slotName)
-            return () => { if (typeof dispose === 'function') dispose() }
-          }, `subagent-manager: mode dock ${slotName}`)
+          }, ModeDock)), 'subagent-manager: mode dock')
+          dockReport.push('conversation.composer.dock: registered')
+        } catch (error) {
+          dockReport.push(`conversation.composer.dock: ${String(error?.message ?? error).slice(0, 120)}`)
         }
         ctx.effect(() => ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
           name: 'sidebar.panellist',
