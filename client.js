@@ -46,6 +46,10 @@ window.__ModuleLoader__.load({
       routingBody: '在模型选择器里选「Codex (agent)」即可让该会话的每次回答都由 Codex 产出，主模型不参与；选回默认模型就是协作模式，由主模型调度这些子智能体。',
       routingApproval: 'Codex 审批模式',
       routingApprovalHint: '整轮执行发生在 Codex 进程内，DSH 的审批管不到它，所以这里的策略就是唯一约束。',
+      tabSingle: '单路模式',
+      tabMulti: '多 Agent 模式',
+      singleIntro: '这个会话由选中的子智能体独占回答，主模型不参与。',
+      multiIntro: '主模型作为调度中心，下面的子智能体作为工具被派活。',
       collaborationTitle: '协作模式',
       collaborationBody: '选回默认模型后，主模型作为调度中心，通过上面的子智能体工具派任务；上下文由它写进任务简报。',
     }
@@ -77,6 +81,10 @@ window.__ModuleLoader__.load({
       routingBody: 'Pick "Codex (agent)" in the model selector and every reply in that Session is produced by Codex, with the main model uninvolved. Switch back to the default model for collaboration mode.',
       routingApproval: 'Codex approval mode',
       routingApprovalHint: 'The whole run happens inside the Codex process, so DSH approvals do not reach it; this policy is the only constraint.',
+      tabSingle: 'Single route',
+      tabMulti: 'Multi-agent',
+      singleIntro: 'The selected subagent answers every turn; the main model stays uninvolved.',
+      multiIntro: 'The main model orchestrates, delegating through the subagents below.',
       collaborationTitle: 'Collaboration mode',
       collaborationBody: 'With the default model selected, the main model orchestrates and delegates through the subagent tools above, carrying the context it writes into each task brief.',
     }
@@ -131,6 +139,21 @@ window.__ModuleLoader__.load({
         background: 'transparent', color: 'var(--dsw-alias-label-secondary)',
       },
       muted: { margin: 0, fontSize: '11px', lineHeight: '16px', color: 'var(--dsw-alias-label-caption)' },
+      tabs: {
+        display: 'inline-flex', gap: '2px', padding: '2px', borderRadius: '8px',
+        background: 'var(--dsw-alias-bg-layer-2)', border: '1px solid var(--dsw-alias-border-l2)',
+        alignSelf: 'flex-start',
+      },
+      tab: {
+        height: '26px', padding: '0 12px', fontSize: '12px', borderRadius: '6px', cursor: 'pointer',
+        border: 'none', background: 'transparent', color: 'var(--dsw-alias-label-secondary)',
+      },
+      tabActive: {
+        height: '26px', padding: '0 12px', fontSize: '12px', fontWeight: 600, borderRadius: '6px',
+        cursor: 'pointer', border: 'none',
+        background: 'var(--dsw-alias-bg-layer-1)', color: 'var(--dsw-alias-label-primary)',
+        boxShadow: '0 1px 2px rgba(0, 0, 0, 0.12)',
+      },
       routingCard: {
         display: 'flex', flexDirection: 'column', gap: '6px', padding: '10px 12px', marginBottom: '2px',
         borderRadius: '10px', border: '1px solid var(--dsw-alias-settings-card-stroke)',
@@ -268,6 +291,7 @@ window.__ModuleLoader__.load({
       const [saving, setSaving] = React.useState(false)
       const [notice, setNotice] = React.useState(null)
       const [routingDraft, setRoutingDraft] = React.useState(null)
+      const [tab, setTab] = React.useState('single')
 
       const onChange = (id, patch) => {
         setNotice(null)
@@ -310,7 +334,19 @@ window.__ModuleLoader__.load({
 
       const body = []
       body.push(h('p', { key: 'intro', style: css.intro }, t('intro')))
-      body.push(h('section', { key: 'routing', style: css.routingCard },
+      body.push(h('div', { key: 'tabs', style: css.tabs, role: 'tablist' },
+        h('button', {
+          type: 'button', role: 'tab', 'aria-selected': tab === 'single',
+          style: tab === 'single' ? css.tabActive : css.tab,
+          onClick: () => { setTab('single') },
+        }, t('tabSingle')),
+        h('button', {
+          type: 'button', role: 'tab', 'aria-selected': tab === 'multi',
+          style: tab === 'multi' ? css.tabActive : css.tab,
+          onClick: () => { setTab('multi') },
+        }, t('tabMulti')),
+      ))
+      if (tab === 'single') body.push(h('section', { key: 'routing', style: css.routingCard },
         h('div', { style: css.routingHead },
           h('h3', { style: css.routingTitle }, t('routingTitle')),
           h('code', { style: css.badge }, 'Codex (agent)'),
@@ -325,11 +361,12 @@ window.__ModuleLoader__.load({
         ),
         h('p', { style: css.muted }, t('routingApprovalHint')),
       ))
+      if (form !== undefined && tab === 'multi') body.push(h('p', { key: 'multiIntro', style: css.intro }, t('multiIntro')))
       if (form === undefined) {
         body.push(h('p', { key: 'state', style: css.muted }, state?.status === 'loading' ? t('loading') : t('unavailable')))
-      } else if (providers.length === 0) {
+      } else if (tab === 'multi' && providers.length === 0) {
         body.push(h('p', { key: 'state', style: css.muted }, state.status === 'loading' ? t('loading') : t('empty')))
-      } else {
+      } else if (tab === 'multi') {
         body.push(h('div', { key: 'grid', style: css.grid },
           providers.map(item => h(ProviderCard, {
             key: item.id, item, draft: drafts[item.id] ?? {}, onChange, t,
@@ -352,7 +389,7 @@ window.__ModuleLoader__.load({
         }, saving ? t('saving') : t('save')),
       ))
       body.push(h('p', { key: 'footnote', style: css.muted }, t('footnote')))
-      body.push(h('p', { key: 'collab', style: css.muted }, `${t('collaborationTitle')}：${t('collaborationBody')}`))
+      if (tab === 'multi') body.push(h('p', { key: 'collab', style: css.muted }, `${t('collaborationTitle')}：${t('collaborationBody')}`))
       if (standalone) {
         body.unshift(h('header', { key: 'head', style: css.panelHead },
           h('h2', { style: css.panelTitle }, t('panelTitle')),
