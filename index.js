@@ -17,6 +17,7 @@ import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { claudeModels } from './claude-catalog.js'
 import { codexModels } from './codex-catalog.js'
+import { PROVIDER as ROUTE_PROVIDER, createCodexRoute } from './routes.js'
 
 /** Settings namespace of this page: the profile entry id of this row. */
 const NS = 'subagent-manager'
@@ -89,9 +90,16 @@ const ProviderConfig = z.object({
   editable: z.boolean().default(true),
 })
 
+/** Settings of the model route that hands a Session to Codex. */
+const RoutingConfig = z.object({
+  /** Non-interactive approval and sandbox policy the Codex thread runs with. */
+  codexApprovalMode: z.string().default('never'),
+})
+
 /** Volatile section projected into the Plugins page form. */
 export const Config = z.object({
   providers: z.array(ProviderConfig).default([]).volatile(),
+  routing: RoutingConfig.default({ codexApprovalMode: 'never' }).volatile(),
 })
 
 /** Names that read better than the raw provider id. */
@@ -229,6 +237,25 @@ export function apply(ctx, config) {
   const settings = ctx.get('settings')
   // A profile without the configuration editor has nothing to write to.
   if (editor === undefined || settings === undefined) return
+
+  // The model selector's "Codex (agent)" route: reading the section live keeps
+  // a saved approval mode effective without restarting the route.
+  const profileDir = ctx.get('profileContext')?.dir
+  if (typeof profileDir === 'string') {
+    const readRouting = () => {
+      const value = config.routing.get() ?? {}
+      return {
+        approvalMode: typeof value.codexApprovalMode === 'string' && value.codexApprovalMode !== ''
+          ? value.codexApprovalMode
+          : 'never',
+        fallbackModels: [],
+      }
+    }
+    ctx.inject(['llm'], (child) => {
+      const adapter = createCodexRoute({ ctx: child, profileDir, settings: readRouting })
+      child.effect(() => child.llm.registerAdapter([ROUTE_PROVIDER], adapter), 'subagent-manager: codex route')
+    })
+  }
 
   // The configuration editor serializes writes through the hot-reload queue and
   // refuses to start while that queue owns the current async context. A plugin

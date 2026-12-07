@@ -42,6 +42,12 @@ window.__ModuleLoader__.load({
       notEditable: '由 preset 决定，不在此页配置',
       footnote: '留空表示沿用提供方默认模型；进程内的 spawn / fork 由 Agent preset 组合。',
       panelTitle: '子智能体',
+      routingTitle: '单路模式（由子智能体直接回答）',
+      routingBody: '在模型选择器里选「Codex (agent)」即可让该会话的每次回答都由 Codex 产出，主模型不参与；选回默认模型就是协作模式，由主模型调度这些子智能体。',
+      routingApproval: 'Codex 审批模式',
+      routingApprovalHint: '整轮执行发生在 Codex 进程内，DSH 的审批管不到它，所以这里的策略就是唯一约束。',
+      collaborationTitle: '协作模式',
+      collaborationBody: '选回默认模型后，主模型作为调度中心，通过上面的子智能体工具派任务；上下文由它写进任务简报。',
     }
 
     /** English copy. */
@@ -67,6 +73,12 @@ window.__ModuleLoader__.load({
       notEditable: 'Composed by the preset; not configured here',
       footnote: 'An empty model keeps the provider default; in-process spawn / fork come from the agent preset.',
       panelTitle: 'Subagents',
+      routingTitle: 'Single-route mode (answered by a subagent)',
+      routingBody: 'Pick "Codex (agent)" in the model selector and every reply in that Session is produced by Codex, with the main model uninvolved. Switch back to the default model for collaboration mode.',
+      routingApproval: 'Codex approval mode',
+      routingApprovalHint: 'The whole run happens inside the Codex process, so DSH approvals do not reach it; this policy is the only constraint.',
+      collaborationTitle: 'Collaboration mode',
+      collaborationBody: 'With the default model selected, the main model orchestrates and delegates through the subagent tools above, carrying the context it writes into each task brief.',
     }
 
     /** Known permission modes per provider name. */
@@ -77,6 +89,9 @@ window.__ModuleLoader__.load({
 
     /** Sentinel option that switches the model field to free text. */
     const CUSTOM = '\u0000custom'
+
+    /** Approval policies the Codex route accepts. */
+    const ROUTE_APPROVAL = ['never', 'approve-for-me', 'dangerously-bypass']
 
     /** Compact card and control styling over host theme tokens. */
     const css = {
@@ -116,6 +131,14 @@ window.__ModuleLoader__.load({
         background: 'transparent', color: 'var(--dsw-alias-label-secondary)',
       },
       muted: { margin: 0, fontSize: '11px', lineHeight: '16px', color: 'var(--dsw-alias-label-caption)' },
+      routingCard: {
+        display: 'flex', flexDirection: 'column', gap: '6px', padding: '10px 12px', marginBottom: '2px',
+        borderRadius: '10px', border: '1px solid var(--dsw-alias-settings-card-stroke)',
+        background: 'var(--dsw-alias-bg-layer-2)',
+      },
+      routingHead: { display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' },
+      routingTitle: { margin: 0, fontSize: '12px', fontWeight: 600, color: 'var(--dsw-alias-label-primary)' },
+      routingBody: { margin: 0, fontSize: '11px', lineHeight: '17px', color: 'var(--dsw-alias-label-secondary)' },
       panelPage: {
         display: 'flex', flexDirection: 'column', gap: '10px',
         padding: '16px 20px 24px', maxWidth: '980px', boxSizing: 'border-box',
@@ -239,9 +262,12 @@ window.__ModuleLoader__.load({
       const state = form === undefined ? undefined : form.state
       const value = state === undefined ? undefined : state.value
       const providers = value !== undefined && Array.isArray(value.providers) ? value.providers : []
+      const routing = value !== undefined && value.routing !== undefined ? value.routing : {}
+      const savedApproval = typeof routing.codexApprovalMode === 'string' ? routing.codexApprovalMode : 'never'
       const [drafts, setDrafts] = React.useState({})
       const [saving, setSaving] = React.useState(false)
       const [notice, setNotice] = React.useState(null)
+      const [routingDraft, setRoutingDraft] = React.useState(null)
 
       const onChange = (id, patch) => {
         setNotice(null)
@@ -251,7 +277,7 @@ window.__ModuleLoader__.load({
         const draft = drafts[item.id] ?? {}
         if (typeof draft.model === 'string' && draft.model !== item.model) return true
         return typeof draft.permissionMode === 'string' && draft.permissionMode !== item.permissionMode
-      })
+      }) || (routingDraft !== null && routingDraft !== savedApproval)
 
       const onSave = async () => {
         if (form === undefined) return
@@ -264,10 +290,17 @@ window.__ModuleLoader__.load({
           if (typeof draft.permissionMode === 'string') merged.permissionMode = draft.permissionMode
           return merged
         })
+        const ops = [{ op: 'set', path: ['providers'], value: next }]
+        if (routingDraft !== null && routingDraft !== savedApproval) {
+          ops.push({ op: 'set', path: ['routing'], value: { ...routing, codexApprovalMode: routingDraft } })
+        }
         try {
-          const accepted = await form.mutate([{ op: 'set', path: ['providers'], value: next }], state.revision)
+          const accepted = await form.mutate(ops, state.revision)
           setNotice(accepted ? 'saved' : 'refused')
-          if (accepted) setDrafts({})
+          if (accepted) {
+            setDrafts({})
+            setRoutingDraft(null)
+          }
         } catch {
           setNotice('failed')
         } finally {
@@ -277,6 +310,21 @@ window.__ModuleLoader__.load({
 
       const body = []
       body.push(h('p', { key: 'intro', style: css.intro }, t('intro')))
+      body.push(h('section', { key: 'routing', style: css.routingCard },
+        h('div', { style: css.routingHead },
+          h('h3', { style: css.routingTitle }, t('routingTitle')),
+          h('code', { style: css.badge }, 'Codex (agent)'),
+        ),
+        h('p', { style: css.routingBody }, t('routingBody')),
+        h('label', { style: { ...css.field, maxWidth: '260px' } },
+          h('span', { style: css.label }, t('routingApproval')),
+          h('select', {
+            style: css.control, value: routingDraft ?? savedApproval,
+            onChange: (event) => { setRoutingDraft(event.target.value); setNotice(null) },
+          }, ROUTE_APPROVAL.map(mode => h('option', { key: mode, value: mode }, mode))),
+        ),
+        h('p', { style: css.muted }, t('routingApprovalHint')),
+      ))
       if (form === undefined) {
         body.push(h('p', { key: 'state', style: css.muted }, state?.status === 'loading' ? t('loading') : t('unavailable')))
       } else if (providers.length === 0) {
@@ -292,7 +340,7 @@ window.__ModuleLoader__.load({
         h('p', { style: css.status }, notice !== null ? t(notice) : dirty ? t('dirtyHint') : ''),
         h('button', {
           type: 'button', style: css.secondary, disabled: !dirty || saving,
-          onClick: () => { setDrafts({}); setNotice(null) },
+          onClick: () => { setDrafts({}); setRoutingDraft(null); setNotice(null) },
         }, t('reset')),
         h('button', {
           type: 'button',
@@ -304,6 +352,7 @@ window.__ModuleLoader__.load({
         }, saving ? t('saving') : t('save')),
       ))
       body.push(h('p', { key: 'footnote', style: css.muted }, t('footnote')))
+      body.push(h('p', { key: 'collab', style: css.muted }, `${t('collaborationTitle')}：${t('collaborationBody')}`))
       if (standalone) {
         body.unshift(h('header', { key: 'head', style: css.panelHead },
           h('h2', { style: css.panelTitle }, t('panelTitle')),

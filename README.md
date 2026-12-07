@@ -2,6 +2,15 @@
 
 A Plugins-view page that lists the subagent providers this profile installs — Codex, Claude Code, SmartWork, or any other provider bundle — together with the model and the non-interactive permission mode each one runs its children with, and writes your edits back onto those provider rows.
 
+## Two modes, one Session
+
+The model selector is the switch:
+
+- **Single route** — pick **Codex (agent)**. Every model request in that Session is answered by the local Codex CLI; the harness model never receives the turn, so it cannot answer instead.
+- **Collaboration** — keep the default model. It orchestrates and delegates through the subagent tools this page configures, carrying the context it writes into each task brief.
+
+The page shows both modes and the Codex route's approval policy. Switching the model back is all it takes to change modes; the transcript is shared.
+
 ## Where it lives
 
 Two entries open the same page:
