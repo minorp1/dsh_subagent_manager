@@ -17,8 +17,10 @@ When `~/.codex/config.toml` names an `openai_base_url` and `~/.codex/auth.json`
 holds an access token, the route spawns its app-server as a `model_providers`
 gateway instead of the ChatGPT account. That is what makes gateway-only models
 (and models hidden from the account catalogue, such as `gpt-6.2-sol`) work.
-Detection is automatic, the token is re-read every minute, and an unreachable
-gateway quietly falls back to the account default.
+Detection is automatic and fail-safe: no `~/.codex`, no access token, an
+unreachable address, or a `model_provider` the user already declared all leave
+the route on the account default, so a machine without a gateway behaves the
+same as before. The token is re-read every minute.
 
 ## Resident Codex threads
 

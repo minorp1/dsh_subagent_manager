@@ -50,6 +50,20 @@ function baseUrlOf(text) {
 }
 
 /**
+ * Decide whether the legacy `openai_base_url` key is really the active route.
+ *
+ * A machine that already declares its own `model_provider` table owns that
+ * shape, and overriding it here would change behaviour the user configured
+ * deliberately. Only the stock provider (or no provider key) is upgraded.
+ * @param text - `config.toml` contents.
+ * @returns true when the gateway override may take over.
+ */
+function mayOverrideProvider(text) {
+  const match = /^\s*model_provider\s*=\s*"([^"]*)"\s*$/m.exec(text ?? '')
+  return match === null || match[1] === 'openai' || match[1] === ''
+}
+
+/**
  * @param text - `auth.json` contents.
  * @returns the bearer token and account id the client uses.
  */
@@ -96,6 +110,7 @@ async function reachable(baseUrl, token) {
 export async function resolveCodexGateway(options = {}) {
   const home = options.home ?? homedir()
   const config = readText(join(home, '.codex', 'config.toml'))
+  if (!mayOverrideProvider(config)) return undefined
   const baseUrl = options.baseUrl ?? baseUrlOf(config)
   if (baseUrl === undefined || baseUrl === '') return undefined
   const credentials = credentialsOf(readText(join(home, '.codex', 'auth.json')))
