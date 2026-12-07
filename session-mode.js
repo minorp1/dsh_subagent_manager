@@ -84,7 +84,11 @@ export async function openSessionModes(ctx) {
       })),
     },
   })
-  const domain = await ctx.storageDomain.open(spec)
+  // Cordis blocks service property access without an inject declaration;
+  // ctx.get() is the explicit lookup this bundle can use from a plain plugin.
+  const facility = ctx.get('storageDomain')
+  if (facility === undefined) throw new Error('storageDomain service is not mounted in this profile')
+  const domain = await facility.open(spec)
   const table = domain.table('sessions')
   return {
     /**

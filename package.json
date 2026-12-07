@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-subagent-manager",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "private": true,
   "type": "module",
   "description": "Manage the installed subagent providers and their models from one page in the dsh Web Plugins view",
