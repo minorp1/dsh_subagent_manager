@@ -65,6 +65,7 @@ class CodexThread {
   constructor(options) {
     this.key = options.key ?? ''
     this.entry = options.entry
+    this.spawnPlan = options.spawn ?? { args: [], env: {} }
     this.cwd = options.cwd
     this.model = options.model
     this.approvalMode = options.approvalMode
@@ -103,8 +104,10 @@ class CodexThread {
    * @returns the first turn's event stream.
    */
   async * start(fullPrompt, signal) {
-    const child = spawn(process.execPath, [this.entry, 'app-server', '--stdio'], {
-      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+    const plan = this.spawnPlan
+    // `-c` overrides are global arguments, so they precede the subcommand.
+    const child = spawn(process.execPath, [this.entry, ...plan.args, 'app-server', '--stdio'], {
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', ...plan.env },
       stdio: ['pipe', 'pipe', 'pipe'],
     })
     this.child = child
@@ -372,7 +375,7 @@ class CodexThread {
  * @returns the pool handle.
  */
 export function createCodexPool(options) {
-  const { entry, approvalMode: readApprovalMode, idleMs = DEFAULT_IDLE_MS } = options
+  const { entry, approvalMode: readApprovalMode, idleMs = DEFAULT_IDLE_MS, spawn: spawnPlan } = options
   const threads = new Map()
 
   /**
@@ -425,7 +428,8 @@ export function createCodexPool(options) {
           throw error
         }
       }
-      const thread = new CodexThread({ key, entry: request.entry ?? entry, cwd, model, approvalMode })
+      const plan = spawnPlan?.() ?? { args: [], env: {} }
+      const thread = new CodexThread({ key, entry: request.entry ?? entry, cwd, model, approvalMode, spawn: plan })
       threads.set(key, thread)
       try {
         yield* thread.start(prompt, signal)

@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-subagent-manager",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "private": true,
   "type": "module",
   "description": "Manage the installed subagent providers and their models from one page in the dsh Web Plugins view",
@@ -19,6 +19,7 @@
     "codex-catalog.js",
     "codex-route.js",
     "codex-thread.js",
+    "codex-gateway.js",
     "routes.js",
     "session-mode.js",
     "cordis.patch.yml",

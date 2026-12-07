@@ -11,6 +11,15 @@ The model selector is the switch:
 
 The page shows both modes and the Codex route's approval policy. Switching the model back is all it takes to change modes; the transcript is shared.
 
+## Local Codex gateway
+
+When `~/.codex/config.toml` names an `openai_base_url` and `~/.codex/auth.json`
+holds an access token, the route spawns its app-server as a `model_providers`
+gateway instead of the ChatGPT account. That is what makes gateway-only models
+(and models hidden from the account catalogue, such as `gpt-6.2-sol`) work.
+Detection is automatic, the token is re-read every minute, and an unreachable
+gateway quietly falls back to the account default.
+
 ## Resident Codex threads
 
 A Session that selects a Codex route keeps one app-server process and thread

@@ -14,6 +14,7 @@
 
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
+import { gatewaySpawn, resolveCodexGateway } from './codex-gateway.js'
 import { createCodexPool } from './codex-thread.js'
 import { codexModels } from './codex-route.js'
 
@@ -198,7 +199,19 @@ export function createCodexRoute(options) {
   }
 
   const tracker = createTranscriptTracker()
-  const pool = createCodexPool({ approvalMode: () => settings().approvalMode })
+  // The local Codex gateway rotates its token, so it is re-read while the
+  // route runs; new threads pick up the current answer.
+  const gateway = { current: undefined, checkedAt: 0 }
+  const refreshGateway = async () => {
+    if (Date.now() - gateway.checkedAt < 60_000) return gateway.current
+    gateway.checkedAt = Date.now()
+    gateway.current = await resolveCodexGateway().catch(() => undefined)
+    return gateway.current
+  }
+  const pool = createCodexPool({
+    approvalMode: () => settings().approvalMode,
+    spawn: () => gatewaySpawn(gateway.current),
+  })
   ctx.effect(() => () => { pool.dispose() }, 'subagent-manager: codex threads')
   let ephemeralCount = 0
 
@@ -209,6 +222,7 @@ export function createCodexRoute(options) {
    */
   async function* stream(request) {
     const { approvalMode } = settings()
+    await refreshGateway()
     let entryPath
     try {
       entryPath = entry()
