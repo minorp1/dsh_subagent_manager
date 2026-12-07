@@ -267,8 +267,8 @@ export function apply(ctx, config) {
       ctx.effect(() => () => { void modes.close() }, 'subagent-manager: session modes')
       ctx.inject(['commands'], (child) => {
         child.effect(() => child.commands.register({
-          name: 'mode',
-          description: 'Show or set this Session mode: native, single <route> [model], multi <route,route>',
+          name: 'agents',
+          description: 'Show or set this Session agent mode: native, single <route> [model], multi <route,route>',
           input: { hint: 'native | single codex gpt-6-astra | multi codex,claude' },
           handler: ({ agent, rawInput }) => {
             const sessionId = agent.session?.id ?? agent.id
