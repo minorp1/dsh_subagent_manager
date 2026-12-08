@@ -271,7 +271,9 @@ async function discover(ctx) {
     }
     if (effective === undefined) continue
     const providerName = stringOf(effective, 'providerName')
-    if (providerName !== '') {
+    // An LLM row also carries a providerName; only the subagent rows are agents.
+    const looksLikeAgent = id.startsWith('subagent-')
+    if (providerName !== '' && looksLikeAgent) {
       const model = stringOf(effective, 'model')
       // Only the agent's own catalogue names a model it can run: the harness LLM
       // list (deepseek, llm-proxy, …) is a different axis and must not leak here.
@@ -386,10 +388,13 @@ export function apply(ctx, config) {
               return { kind: 'success', text: `routes=${providerNames(config).join(',')}` }
             }
             if (parts[0] === 'singleRoutes') {
-              // Single mode can only spend turns on providers the seam serves;
-              // a route without a model adapter would show up and then refuse.
-              const routable = routableProviders()
-              return { kind: 'success', text: `singleRoutes=${routable.join(',')}` }
+              // Single mode assigns the Session's turn to one route, so it only
+              // applies to providers that are both a subagent and a model route:
+              // an ordinary LLM provider (llm-proxy, deepseek-official) is not a
+              // subagent, and a provider without an adapter cannot answer.
+              const routable = new Set(routableProviders())
+              const capable = providerNames(config).filter(name => routable.has(name))
+              return { kind: 'success', text: `singleRoutes=${capable.join(',')}` }
             }
             if (parts.length === 0) {
               // Trust the Session's own selection over the stored record: an older
@@ -446,10 +451,13 @@ export function apply(ctx, config) {
               // say so instead of parking a record the selector cannot honour.
               const routable = routableProviders()
               if (routable.length > 0 && !routable.includes(route)) {
+                const known = providerNames(config)
                 return {
                   kind: 'error',
-                  text: `"${route}" is not a model route (routable: ${routable.join(', ')}); mode unchanged. `
-                    + `To delegate to it, use /agents multi ${route} and the subagent tool.`,
+                  text: known.includes(route)
+                    ? `"${route}" has no model route registered (routable: ${routable.join(', ')}); mode unchanged. `
+                      + 'Enable its plugin bundle, or use /agents multi to delegate through the subagent tool.'
+                    : `unknown route "${route}" (${known.join(', ')}); mode unchanged.`,
                 }
               }
               const model = parts[2] ?? providerModel(config, route)
