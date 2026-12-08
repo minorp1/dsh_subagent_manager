@@ -228,7 +228,8 @@ async function discover(ctx) {
   } catch {
     return found
   }
-  const catalog = await dshModels(ctx)
+  let codexIds
+  let claudeIds
   for (const entry of entries) {
     const id = entry.options?.id
     if (typeof id !== 'string') continue
@@ -242,10 +243,16 @@ async function discover(ctx) {
     const providerName = stringOf(effective, 'providerName')
     if (providerName !== '') {
       const model = stringOf(effective, 'model')
-      const routed = stringOf(effective, 'modelProvider') !== ''
+      // Only the agent's own catalogue names a model it can run: the harness LLM
+      // list (deepseek, llm-proxy, …) is a different axis and must not leak here.
+      const owned = providerName === 'codex'
+        ? (codexIds ??= await codexModels(ctx).catch(() => []))
+        : providerName === 'claude-code'
+          ? (claudeIds ??= await claudeModels(ctx).catch(() => []))
+          : []
       const candidates = [...new Set([
+        ...owned,
         ...(Array.isArray(effective.candidates) ? effective.candidates.filter(name => typeof name === 'string' && name !== '') : []),
-        ...(routed ? catalog : []),
         ...(model === '' ? [] : [model]),
       ])]
       found.set(id, {
@@ -265,12 +272,12 @@ async function discover(ctx) {
     if (provider !== '' && toolName !== '') toolNames.set(provider, toolName)
   }
   const providers = [...found.values()].map(item => item.provider)
-  const codexIds = providers.includes('codex') ? await codexModels(ctx) : []
-  const claudeIds = providers.includes('claude-code') ? await claudeModels(ctx) : []
+  const routeCodex = providers.includes('codex') ? await codexModels(ctx) : []
+  const routeClaude = providers.includes('claude-code') ? await claudeModels(ctx) : []
   for (const item of found.values()) {
     const toolName = toolNames.get(item.provider)
     if (toolName !== undefined) item.toolName = toolName
-    const live = item.provider === 'codex' ? codexIds : item.provider === 'claude-code' ? claudeIds : []
+    const live = item.provider === 'codex' ? routeCodex : item.provider === 'claude-code' ? routeClaude : []
     if (live.length > 0) item.candidates = [...new Set([...(item.candidates ?? []), ...live])]
   }
   return found
@@ -359,6 +366,15 @@ export function apply(ctx, config) {
               return { kind: 'success', text: `singleRoutes=${routable.join(',')}` }
             }
             if (parts.length === 0) {
+              // Trust the Session's own selection over the stored record: an older
+              // record could have been written by a switch that never took.
+              const actual = (() => { try { return agent?.model?.current?.() } catch { return undefined } })()
+              const stale = current?.mode === 'single'
+                && actual?.provider !== current.routes[0]
+              if (stale) {
+                await modes.put(sessionId, { mode: 'native', routes: [], model: '' })
+                return { kind: 'success', text: 'mode=native (single route was not active; record corrected)' }
+              }
               const shown = current === undefined
                 ? 'native'
                 : current.mode === 'single'

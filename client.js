@@ -525,6 +525,7 @@ window.__ModuleLoader__.load({
       const choices = [
         { id: 'native', label: t('modeNative') },
         { id: 'single codex', label: `${t('modeSingle')} · Codex` },
+        { id: 'single smartwork', label: `${t('modeSingle')} · SmartWork` },
         { id: 'multi smartwork', label: `${t('modeMulti')} · SmartWork` },
       ]
       const pick = async (id) => {
@@ -707,7 +708,7 @@ window.__ModuleLoader__.load({
           h('div', { style: css.modeGroupHead }, h(ModeGlyph, { kind: 'single' }), h('span', null, t('modeSingle'))),
           h('p', { style: css.modeGroupHint }, t('modeSingleHint')),
           h('div', { style: css.modeChips },
-            routes.map(route => h('button', {
+            (singleRoutes.length > 0 ? singleRoutes : routes).map(route => h('button', {
               key: route, type: 'button', disabled: busy,
               style: mode.kind === 'single' && mode.route === route ? css.modeChipOn : css.modeChip,
               onClick: () => { void run(`/agents single ${route}`) },
