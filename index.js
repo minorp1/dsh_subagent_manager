@@ -188,7 +188,10 @@ function sectionProviders(config) {
  * @returns unique provider names a Session may route to.
  */
 function providerNames(config) {
-  return [...new Set(sectionProviders(config).map(item => item.provider).filter(name => typeof name === 'string' && name !== '' && name !== 'spawn' && name !== 'fork'))]
+  // This bundle always registers the codex LLM route, so it is offerable even
+  // when no subagent row for it exists; the rest come from the settings section.
+  const names = ['codex', ...sectionProviders(config).map(item => item.provider)]
+  return [...new Set(names.filter(name => typeof name === 'string' && name !== '' && name !== 'spawn' && name !== 'fork'))]
 }
 
 /**

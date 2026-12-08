@@ -551,17 +551,22 @@ window.__ModuleLoader__.load({
       const [notice, setNotice] = React.useState('')
       const [pickedRoutes, setPickedRoutes] = React.useState([])
 
-      /** @param text - result text. */
-      const readText = text => (typeof text === 'string' ? text : '')
+      // A command result nests its payload twice: { ok, value: { result: { text } } }.
+      /** @param reply - command reply. */
+      const readText = reply => {
+        if (typeof reply === 'string') return reply
+        const text = reply?.text ?? reply?.result?.text ?? reply?.value?.result?.text
+        return typeof text === 'string' ? text : ''
+      }
 
       /** Re-read the mode the Host has stored for this Session. */
       const refresh = React.useCallback(async () => {
         if (sessionId === undefined) return
         try {
           const result = await execute('/agents')
-          setMode(parseMode(readText(result?.text ?? result?.result?.text)))
+          setMode(parseMode(readText(result)))
           const listed = await execute('/agents routes')
-          const text = readText(listed?.text ?? listed?.result?.text)
+          const text = readText(listed)
           if (text.startsWith('routes=')) setRoutes(text.slice(7).split(',').filter(Boolean))
         } catch {
           // Leave the last known state; the menu still opens.
@@ -577,7 +582,7 @@ window.__ModuleLoader__.load({
         setNotice('')
         try {
           const result = await execute(line)
-          const text = readText(result?.text ?? result?.result?.text ?? result?.message)
+          const text = readText(result)
           if (result?.ok === false) {
             setNotice(text === '' ? t('modeFailed') : text)
             return
