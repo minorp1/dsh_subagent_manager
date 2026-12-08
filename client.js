@@ -162,6 +162,17 @@ window.__ModuleLoader__.load({
       modeRowText: { display: 'flex', flexDirection: 'column', gap: '2px' },
       modeRowTitle: { fontSize: '12px', fontWeight: 600 },
       modeRowHint: { fontSize: '11px', color: 'var(--dsw-alias-label-secondary)' },
+      modeGroupActive: {
+        display: 'flex', flexDirection: 'column', gap: '5px', padding: '6px 7px',
+        borderRadius: '9px', border: '1px solid var(--dsw-static-deepseek-500, #4176e6)',
+        background: 'color-mix(in srgb, var(--dsw-static-deepseek-500, #4176e6) 8%, transparent)',
+      },
+      modeRowActive: {
+        display: 'flex', alignItems: 'flex-start', gap: '8px', padding: '7px 8px', cursor: 'pointer',
+        borderRadius: '8px', textAlign: 'left', color: 'var(--dsw-alias-label-primary)',
+        border: '1px solid var(--dsw-static-deepseek-500, #4176e6)',
+        background: 'color-mix(in srgb, var(--dsw-static-deepseek-500, #4176e6) 8%, transparent)',
+      },
       modeGroup: { display: 'flex', flexDirection: 'column', gap: '5px' },
       modeGroupHead: { display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', fontWeight: 600, color: 'var(--dsw-alias-label-primary)' },
       modeGroupHint: { margin: 0, fontSize: '11px', lineHeight: '15px', color: 'var(--dsw-alias-label-secondary)' },
@@ -601,6 +612,7 @@ window.__ModuleLoader__.load({
       const [busy, setBusy] = React.useState(false)
       const [notice, setNotice] = React.useState('')
       const [pickedRoutes, setPickedRoutes] = React.useState([])
+      const [singleRoutes, setSingleRoutes] = React.useState([])
 
       // A command result nests its payload twice: { ok, value: { result: { text } } }.
       /** @param reply - command reply. */
@@ -616,7 +628,7 @@ window.__ModuleLoader__.load({
       const refresh = React.useCallback(async () => {
         if (sessionId === undefined) return
         const cached = routeCache.get(sessionId)
-        if (cached !== undefined) { setRoutes(cached); return }
+        if (cached !== undefined) { setRoutes(cached.names); setSingleRoutes(cached.single); return }
         try {
           const result = await execute('/agents')
           setMode(parseMode(readText(result)))
@@ -624,13 +636,22 @@ window.__ModuleLoader__.load({
           const text = readText(listed)
           if (text.startsWith('routes=')) {
             const names = text.slice(7).split(',').filter(Boolean)
-            routeCache.set(sessionId, names)
+            const routable = await execute('/agents singleRoutes')
+            const singleText = readText(routable)
+            const single = singleText.startsWith('singleRoutes=')
+              ? singleText.slice(13).split(',').filter(Boolean)
+              : names
+            routeCache.set(sessionId, { names, single })
             setRoutes(names)
+            setSingleRoutes(single)
           }
         } catch {
           // Leave the last known state; the menu still opens.
         }
       }, [sessionId, execute])
+
+      const multiKey = (mode.routes ?? []).join(',')
+      React.useEffect(() => { setPickedRoutes(multiKey === '' ? [] : multiKey.split(',')) }, [multiKey])
 
       const applied = React.useRef(false)
       React.useEffect(() => { void refresh() }, [refresh])
@@ -672,7 +693,9 @@ window.__ModuleLoader__.load({
 
       const rows = [
         h('button', {
-          key: 'native', type: 'button', style: css.modeRow, onClick: () => { void run('/agents native') },
+          key: 'native', type: 'button',
+          style: mode.kind === 'native' ? css.modeRowActive : css.modeRow,
+          onClick: () => { void run('/agents native') },
         },
           h(ModeGlyph, { kind: 'native' }),
           h('span', { style: css.modeRowText },
@@ -680,7 +703,7 @@ window.__ModuleLoader__.load({
             h('span', { style: css.modeRowHint }, t('modeNativeHint')),
           ),
         ),
-        h('div', { key: 'single', style: css.modeGroup },
+        h('div', { key: 'single', style: mode.kind === 'single' ? css.modeGroupActive : css.modeGroup },
           h('div', { style: css.modeGroupHead }, h(ModeGlyph, { kind: 'single' }), h('span', null, t('modeSingle'))),
           h('p', { style: css.modeGroupHint }, t('modeSingleHint')),
           h('div', { style: css.modeChips },
@@ -694,13 +717,14 @@ window.__ModuleLoader__.load({
             ? h('p', { style: css.modeNote }, `${t('modeSingleNow')}：${mode.route} ${mode.model}`.trim())
             : null,
         ),
-        h('div', { key: 'multi', style: css.modeGroup },
+        h('div', { key: 'multi', style: mode.kind === 'multi' ? css.modeGroupActive : css.modeGroup },
           h('div', { style: css.modeGroupHead }, h(ModeGlyph, { kind: 'multi' }), h('span', null, t('modeMulti'))),
           h('p', { style: css.modeGroupHint }, t('modeMultiHint')),
           h('div', { style: css.modeChips },
             routes.map(route => h('button', {
               key: route, type: 'button',
               style: pickedRoutes.includes(route) ? css.modeChipOn : css.modeChip,
+              'aria-pressed': pickedRoutes.includes(route),
               onClick: () => setPickedRoutes(current => current.includes(route)
                 ? current.filter(name => name !== route)
                 : [...current, route]),

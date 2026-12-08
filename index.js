@@ -352,6 +352,12 @@ export function apply(ctx, config) {
               // The dock asks which subagents exist instead of reading settings.
               return { kind: 'success', text: `routes=${providerNames(config).join(',')}` }
             }
+            if (parts[0] === 'singleRoutes') {
+              // Single mode can only spend turns on providers the seam serves;
+              // a route without a model adapter would show up and then refuse.
+              const routable = routableProviders()
+              return { kind: 'success', text: `singleRoutes=${routable.join(',')}` }
+            }
             if (parts.length === 0) {
               const shown = current === undefined
                 ? 'native'
