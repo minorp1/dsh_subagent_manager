@@ -59,6 +59,8 @@ window.__ModuleLoader__.load({
       routingApproval: 'Codex 审批模式',
       routingApprovalHint: '整轮执行发生在 Codex 进程内，DSH 的审批管不到它，所以这里的策略就是唯一约束。',
       tabSingle: '单路模式',
+      singleAgentsTitle: '可用的 Agent',
+      singleAgentsHint: '这里只列出 agent 及其运行模型；具体哪个会话由哪个 agent 回答，用输入框下方的按钮切换。',
       tabMulti: '多 Agent 模式',
       singleIntro: '这个会话由选中的子智能体独占回答，主模型不参与。',
       multiIntro: '主模型作为调度中心，下面的子智能体作为工具被派活。',
@@ -205,6 +207,7 @@ window.__ModuleLoader__.load({
         background: 'var(--dsw-alias-settings-card-fill)', minWidth: 0,
       },
       head: { display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0 },
+      cardTitle: { fontSize: '12px', fontWeight: 600, color: 'var(--dsw-alias-label-primary)' },
       name: {
         fontSize: '13px', fontWeight: 600, color: 'var(--dsw-alias-label-primary)',
         overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
@@ -451,6 +454,22 @@ window.__ModuleLoader__.load({
         ),
         h('p', { style: css.muted }, t('routingApprovalHint')),
       ))
+      // The single-route tab is about agents, not models: it lists what each
+      // installed agent would answer with and leaves the per-Session choice to
+      // the composer button.
+      if (tab === 'single' && providers.length > 0) {
+        body.push(h('h3', { key: 'agentsHead', style: css.routingTitle }, t('singleAgentsTitle')))
+        body.push(h('div', { key: 'agents', style: css.grid },
+          providers.filter(item => item.provider !== 'spawn' && item.provider !== 'fork').map(item => h('section', { key: item.id, style: css.card },
+            h('div', { style: css.head },
+              h('strong', { style: css.cardTitle }, item.label || item.provider),
+              h('code', { style: css.badge }, item.provider),
+            ),
+            h('p', { style: css.muted }, `${t('model')}：${item.model === '' ? t('modelPlaceholder') : item.model}`),
+          )),
+        ))
+        body.push(h('p', { key: 'agentsHint', style: css.muted }, t('singleAgentsHint')))
+      }
       if (form !== undefined && tab === 'multi') body.push(h('p', { key: 'multiIntro', style: css.intro }, t('multiIntro')))
       if (form === undefined) {
         body.push(h('p', { key: 'state', style: css.muted }, state?.status === 'loading' ? t('loading') : t('unavailable')))
