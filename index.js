@@ -139,6 +139,38 @@ function stringOf(value, key) {
   return typeof candidate === 'string' ? candidate : ''
 }
 
+
+/** Cached catalogues per agent, keyed by provider name. */
+const agentCatalogCache = new Map()
+
+/**
+ * Models one agent advertises through its own LLM adapter.
+ *
+ * Every subagent route registers on the LLM seam, so asking the seam is the
+ * agent's own answer: Codex lists its account models, SmartWork runs
+ * `smartwork models`, Claude Code its SDK catalogue. Nothing here reads the
+ * harness LLM list.
+ * @param ctx - host context of this plugin.
+ * @param provider - provider name of the agent.
+ * @returns model ids that agent can run.
+ */
+async function agentModels(ctx, provider) {
+  const cached = agentCatalogCache.get(provider)
+  if (cached !== undefined && Date.now() - cached.at < 120_000) return cached.ids
+  const llm = ctx.get('llm')
+  let ids = []
+  if (llm !== undefined) {
+    try {
+      const models = await llm.listModels(provider)
+      ids = models.map(model => model?.id).filter(id => typeof id === 'string' && id !== '')
+    } catch {
+      ids = []
+    }
+  }
+  agentCatalogCache.set(provider, { at: Date.now(), ids })
+  return ids
+}
+
 /** Cached catalog of the models the profile's own LLM providers publish. */
 const catalogCache = { at: 0, ids: [] }
 
@@ -228,8 +260,6 @@ async function discover(ctx) {
   } catch {
     return found
   }
-  let codexIds
-  let claudeIds
   for (const entry of entries) {
     const id = entry.options?.id
     if (typeof id !== 'string') continue
@@ -245,11 +275,7 @@ async function discover(ctx) {
       const model = stringOf(effective, 'model')
       // Only the agent's own catalogue names a model it can run: the harness LLM
       // list (deepseek, llm-proxy, …) is a different axis and must not leak here.
-      const owned = providerName === 'codex'
-        ? (codexIds ??= await codexModels(ctx).catch(() => []))
-        : providerName === 'claude-code'
-          ? (claudeIds ??= await claudeModels(ctx).catch(() => []))
-          : []
+      const owned = await agentModels(ctx, providerName)
       const candidates = [...new Set([
         ...owned,
         ...(Array.isArray(effective.candidates) ? effective.candidates.filter(name => typeof name === 'string' && name !== '') : []),
