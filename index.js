@@ -18,6 +18,7 @@ import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { claudeModels } from './claude-catalog.js'
 import { codexModels } from './codex-catalog.js'
+import { createClaudeRoute } from './claude-route.js'
 import { PROVIDER as ROUTE_PROVIDER, createCodexRoute } from './routes.js'
 import { openSessionModes } from './session-mode.js'
 
@@ -338,6 +339,15 @@ export function apply(ctx, config) {
     ctx.inject(['llm'], (child) => {
       const adapter = createCodexRoute({ ctx: child, profileDir, settings: readRouting })
       child.effect(() => child.llm.registerAdapter([ROUTE_PROVIDER], adapter), 'subagent-manager: codex route')
+      // Claude Code answers through the Agent SDK the installed provider already
+      // ships, so it becomes a selectable route the same way Codex is.
+      try {
+        const claude = createClaudeRoute({ ctx: child, profileDir, settings: readRouting })
+        child.effect(() => child.llm.registerAdapter(['claude-code'], claude.adapter), 'subagent-manager: claude route')
+        child.effect(() => () => { claude.dispose() }, 'subagent-manager: claude sessions')
+      } catch (error) {
+        ctx.logger?.warn?.(`subagent-manager: claude route unavailable: ${String(error?.message ?? error)}`)
+      }
     })
   }
 

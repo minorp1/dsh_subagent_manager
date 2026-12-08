@@ -654,6 +654,7 @@ window.__ModuleLoader__.load({
           setMode(parseMode(readText(result)))
           const listed = await execute('/agents routes')
           const text = readText(listed)
+          try { window.__SM_ROUTES__ = text } catch { /* marker */ }
           if (text.startsWith('routes=')) {
             const names = text.slice(7).split(',').filter(Boolean)
             const routable = await execute('/agents singleRoutes')

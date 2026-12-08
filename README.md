@@ -111,4 +111,4 @@ The providers it lists are the ones that machine actually installs. Requirements
 
 ### Keeping two machines in sync
 
-Installed from Git, the Plugins page offers **Update** for this bundle: push a new commit on the host, then refresh the bundle's entry. Pin a release by installing `git+https://<host>/<org>/dsh-subagent-manager.git#v0.1.0` instead of the branch head, so the two machines run the same tree.
+Installed from Git, the Plugins page offers **Update** for this bundle: push a new commit on the host, then refresh the bundle's entry. Pin a release by installing `git+https://<host>/<org>/dsh-subagent-manager.git#v0.8.6` instead of the branch head, so the two machines run the same tree.
