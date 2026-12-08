@@ -22,6 +22,12 @@ window.__ModuleLoader__.load({
     /** Locale namespace owned by this page. */
     const NS = 'subagentManager'
 
+    /** Routes already fetched for a Session, so opening the menu stays silent. */
+    const routeCache = new Map()
+
+    /** Default chosen on the new-Session screen, applied by the next Session. */
+    let pendingDefault = ''
+
     /** Which composer slots accepted the mode entry; shown on the panel. */
     const dockReport = []
 
@@ -513,6 +519,7 @@ window.__ModuleLoader__.load({
       const pick = async (id) => {
         try {
           const value = id === 'native' ? '' : id
+          pendingDefault = value
           const accepted = await service.mutate(
             [{ op: 'set', path: ['routing'], value: { ...routing, defaultMode: value } }],
             snapshot?.revision,
@@ -604,14 +611,22 @@ window.__ModuleLoader__.load({
       }
 
       /** Re-read the mode the Host has stored for this Session. */
+      // One lookup per Session per page load: opening the menu again must not
+      // write anything into the transcript.
       const refresh = React.useCallback(async () => {
         if (sessionId === undefined) return
+        const cached = routeCache.get(sessionId)
+        if (cached !== undefined) { setRoutes(cached); return }
         try {
           const result = await execute('/agents')
           setMode(parseMode(readText(result)))
           const listed = await execute('/agents routes')
           const text = readText(listed)
-          if (text.startsWith('routes=')) setRoutes(text.slice(7).split(',').filter(Boolean))
+          if (text.startsWith('routes=')) {
+            const names = text.slice(7).split(',').filter(Boolean)
+            routeCache.set(sessionId, names)
+            setRoutes(names)
+          }
         } catch {
           // Leave the last known state; the menu still opens.
         }
@@ -619,9 +634,10 @@ window.__ModuleLoader__.load({
 
       const applied = React.useRef(false)
       React.useEffect(() => { void refresh() }, [refresh])
-      // A new Session inherits the default the hero picker stored, once.
+      // A new Session inherits the default the hero picker stored, once. With no
+      // pending choice nothing is sent, so the transcript stays quiet.
       React.useEffect(() => {
-        if (applied.current || sessionId === undefined) return
+        if (applied.current || sessionId === undefined || pendingDefault === '') return
         applied.current = true
         void execute('/agents default')
       }, [sessionId, execute])
@@ -638,7 +654,7 @@ window.__ModuleLoader__.load({
             setNotice(text === '' ? t('modeFailed') : text)
             return
           }
-          setMode(parseMode(text))
+          if (text !== '') setMode(parseMode(text))
           setOpen(false)
         } catch (error) {
           setNotice(String(error?.message ?? error))

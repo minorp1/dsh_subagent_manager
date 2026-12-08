@@ -312,6 +312,25 @@ export function apply(ctx, config) {
   if (ctx.get('storageDomain') !== undefined) {
     void openSessionModes(ctx).then((modes) => {
       ctx.effect(() => () => { void modes.close() }, 'subagent-manager: session modes')
+      /**
+       * Providers the LLM seam actually serves right now.
+       *
+       * Single mode assigns the Session's model to a route, so a name the seam
+       * does not serve (a subagent provider such as SmartWork) can never take
+       * the turn: `sessionController.selectModel` rejects it with
+       * "Select an available model before sending a message."
+       *
+       * @returns the routable provider ids; empty when the seam is unavailable.
+       */
+      const routableProviders = () => {
+        try {
+          const providers = ctx.get('llm')?.listProviders?.() ?? []
+          return providers.map(item => item?.id).filter(id => typeof id === 'string' && id !== '')
+        } catch {
+          return []
+        }
+      }
+
       ctx.inject(['commands'], (child) => {
         child.effect(() => child.commands.register({
           name: 'agents',
@@ -343,34 +362,48 @@ export function apply(ctx, config) {
             }
             const mode = parts[0]
             if (mode === 'native') {
-              await modes.put(sessionId, { mode: 'native', routes: [], model: '' })
               const controller = ctx.get('sessionController')
               const previous = current?.previousProvider === undefined
                 ? undefined
                 : { provider: current.previousProvider, model: current.previousModel ?? '' }
+              // Hand the Session back its own model first; the record follows only
+              // once the switch is real, so a failed restore cannot claim "native".
+              if (previous !== undefined) {
+                if (controller?.selectModel === undefined) {
+                  return { kind: 'error', text: 'restoring failed: this host exposes no model selection; mode unchanged' }
+                }
+                try {
+                  await controller.selectModel({
+                    sessionId,
+                    provider: previous.provider,
+                    model: previous.model,
+                    ...current.previousReasoningEffort === undefined
+                      ? {}
+                      : { reasoningEffort: current.previousReasoningEffort },
+                  })
+                } catch (error) {
+                  return { kind: 'error', text: `restoring failed: ${String(error?.message ?? error)}; mode unchanged` }
+                }
+              }
+              await modes.put(sessionId, { mode: 'native', routes: [], model: '' })
               if (previous === undefined) {
                 return { kind: 'success', text: 'mode=native (no saved model; pick one in the model selector)' }
-              }
-              if (controller?.selectModel === undefined) {
-                return { kind: 'error', text: 'mode=native stored, but this host exposes no model selection' }
-              }
-              try {
-                await controller.selectModel({
-                  sessionId,
-                  provider: previous.provider,
-                  model: previous.model,
-                  ...current.previousReasoningEffort === undefined
-                    ? {}
-                    : { reasoningEffort: current.previousReasoningEffort },
-                })
-              } catch (error) {
-                return { kind: 'error', text: `mode=native stored, but restoring failed: ${String(error?.message ?? error)}` }
               }
               return { kind: 'success', text: `mode=native:${previous.provider}/${previous.model}` }
             }
             if (mode === 'single') {
               const route = parts[1]
               if (route === undefined) return { kind: 'error', text: 'single needs a route: single codex|claude-code' }
+              // A route the LLM seam does not serve can never answer the Session:
+              // say so instead of parking a record the selector cannot honour.
+              const routable = routableProviders()
+              if (routable.length > 0 && !routable.includes(route)) {
+                return {
+                  kind: 'error',
+                  text: `"${route}" is not a model route (routable: ${routable.join(', ')}); mode unchanged. `
+                    + `To delegate to it, use /agents multi ${route} and the subagent tool.`,
+                }
+              }
               const model = parts[2] ?? providerModel(config, route)
               const before = ctx.get('agentDefaultModel')?.currentSelection?.()
               const snapshot = before !== undefined && before.provider !== route
@@ -385,23 +418,30 @@ export function apply(ctx, config) {
                     ...current?.previousModel === undefined ? {} : { previousModel: current.previousModel },
                     ...current?.previousReasoningEffort === undefined ? {} : { previousReasoningEffort: current.previousReasoningEffort },
                   }
-              await modes.put(sessionId, { mode: 'single', routes: [route], model, ...snapshot })
               // Switching is what makes the mode real: the Session's next request
-              // goes to that route instead of the harness model.
+              // goes to that route instead of the harness model. Record it only
+              // after the switch, so `/agents` never reports a mode that is not on.
               const controller = ctx.get('sessionController')
               if (controller?.selectModel === undefined) {
-                return { kind: 'error', text: `mode stored, but this host exposes no model selection: single:${route}` }
+                return { kind: 'error', text: `cannot switch to single:${route}: this host exposes no model selection; mode unchanged` }
               }
               try {
                 await controller.selectModel({ sessionId, provider: route, model })
               } catch (error) {
-                return { kind: 'error', text: `mode stored, but switching failed: ${String(error?.message ?? error)}` }
+                return { kind: 'error', text: `switching failed: ${String(error?.message ?? error)}; mode unchanged` }
               }
+              const same = current?.mode === 'single' && current.routes?.[0] === route && current.model === model
+              if (same) return { kind: 'success' }
+              await modes.put(sessionId, { mode: 'single', routes: [route], model, ...snapshot })
               return { kind: 'success', text: `mode=single:${route}${model === '' ? '' : `:${model}`}` }
             }
             if (mode === 'multi') {
               const routes = (parts[1] ?? '').split(',').map(name => name.trim()).filter(Boolean)
               if (routes.length === 0) return { kind: 'error', text: 'multi needs routes: multi codex,claude-code' }
+              const same = current?.mode === 'multi'
+                && current.routes?.length === routes.length
+                && routes.every(name => current.routes.includes(name))
+              if (same) return { kind: 'success' }
               await modes.put(sessionId, {
                 mode: 'multi',
                 routes,
