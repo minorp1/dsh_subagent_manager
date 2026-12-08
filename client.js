@@ -41,6 +41,8 @@ window.__ModuleLoader__.load({
       empty: '没有发现子智能体提供方。',
       model: '模型',
       permission: '权限',
+      approval: '审批',
+      effort: '思考强度',
       modelPlaceholder: '默认',
       customModel: '自定义…',
       useList: '列表',
@@ -55,12 +57,10 @@ window.__ModuleLoader__.load({
       footnote: '留空表示沿用提供方默认模型；进程内的 spawn / fork 由 Agent preset 组合。',
       panelTitle: '子智能体',
       routingTitle: '单路模式（由子智能体直接回答）',
-      routingBody: '在模型选择器里选「Codex (agent)」即可让该会话的每次回答都由 Codex 产出，主模型不参与；选回默认模型就是协作模式，由主模型调度这些子智能体。',
-      routingApproval: 'Codex 审批模式',
-      routingApprovalHint: '整轮执行发生在 Codex 进程内，DSH 的审批管不到它，所以这里的策略就是唯一约束。',
+      routingBody: '在模型选择器里选「Codex (agent)」或「Claude Code (agent)」，该会话的每次回答都由对应 agent 产出，主模型不参与；选回默认模型就是协作模式。',
       tabSingle: '单路模式',
       singleAgentsTitle: '可用的 Agent',
-      singleAgentsHint: '这里只列出 agent 及其运行模型；具体哪个会话由哪个 agent 回答，用输入框下方的按钮切换。',
+      singleAgentsHint: '这里设置每个 agent 在单路模式下默认使用的模型；具体哪个会话由哪个 agent 回答，用输入框下方的按钮切换，会话内也可在模型选择器里改。',
       tabMulti: '多 Agent 模式',
       singleIntro: '这个会话由选中的子智能体独占回答，主模型不参与。',
       multiIntro: '主模型作为调度中心，下面的子智能体作为工具被派活。',
@@ -88,6 +88,8 @@ window.__ModuleLoader__.load({
       empty: 'No subagent provider is installed.',
       model: 'Model',
       permission: 'Permissions',
+      approval: 'Approval',
+      effort: 'Reasoning effort',
       modelPlaceholder: 'Default',
       customModel: 'Custom…',
       useList: 'List',
@@ -102,10 +104,10 @@ window.__ModuleLoader__.load({
       footnote: 'An empty model keeps the provider default; in-process spawn / fork come from the agent preset.',
       panelTitle: 'Subagents',
       routingTitle: 'Single-route mode (answered by a subagent)',
-      routingBody: 'Pick "Codex (agent)" in the model selector and every reply in that Session is produced by Codex, with the main model uninvolved. Switch back to the default model for collaboration mode.',
-      routingApproval: 'Codex approval mode',
-      routingApprovalHint: 'The whole run happens inside the Codex process, so DSH approvals do not reach it; this policy is the only constraint.',
+      routingBody: 'Pick "Codex (agent)" or "Claude Code (agent)" in the model selector and every reply in that Session is produced by that agent, with the main model uninvolved. Switch back to the default model for collaboration mode.',
       tabSingle: 'Single route',
+      singleAgentsTitle: 'Available agents',
+      singleAgentsHint: 'Set the default model each agent uses in single-route mode; pick which agent answers a Session with the button below the composer, and override the model per Session in the model selector.',
       tabMulti: 'Multi-agent',
       singleIntro: 'The selected subagent answers every turn; the main model stays uninvolved.',
       multiIntro: 'The main model orchestrates, delegating through the subagents below.',
@@ -134,6 +136,21 @@ window.__ModuleLoader__.load({
 
     /** Approval policies the Codex route accepts. */
     const ROUTE_APPROVAL = ['never', 'approve-for-me', 'dangerously-bypass']
+
+    /** Permission modes the Claude Code route accepts. */
+    const CLAUDE_ROUTE_APPROVAL = ['bypassPermissions', 'acceptEdits', 'auto', 'plan', 'dontAsk']
+
+    /** Route approval modes per provider (empty = route default). */
+    const ROUTE_APPROVAL_FOR = {
+      codex: ROUTE_APPROVAL,
+      'claude-code': CLAUDE_ROUTE_APPROVAL,
+    }
+
+    /** Reasoning-effort levels per provider (Claude matches the SDK; Codex is a placeholder until the catalogue query lands). */
+    const ROUTE_EFFORTS = {
+      codex: ['low', 'medium', 'high'],
+      'claude-code': ['low', 'medium', 'high', 'xhigh', 'max'],
+    }
 
     /** Compact card and control styling over host theme tokens. */
     const css = {
@@ -299,10 +316,10 @@ window.__ModuleLoader__.load({
      * @returns the card.
      */
     function ProviderCard(props) {
-      const { item, draft, onChange, t } = props
-      const modes = PERMISSIONS[item.provider] ?? PERMISSIONS[item.id] ?? []
+      const { item, draft, onChange, t, showPermission = true, modelKey = 'model', customKey = 'custom' } = props
+      const modes = showPermission ? (PERMISSIONS[item.provider] ?? PERMISSIONS[item.id] ?? []) : []
       const candidates = Array.isArray(item.candidates) ? item.candidates : []
-      const model = draft.model ?? item.model ?? ''
+      const model = draft[modelKey] ?? item[modelKey] ?? ''
       const permissionMode = draft.permissionMode ?? item.permissionMode ?? ''
       if (item.editable === false) {
         return h('section', { style: css.card },
@@ -311,14 +328,14 @@ window.__ModuleLoader__.load({
         )
       }
       const listed = candidates.includes(model)
-      const custom = draft.custom === true || !listed
+      const custom = draft[customKey] === true || !listed
       const modelControl = candidates.length > 0 && !custom
         ? h('select', {
           style: css.control, value: model,
           onChange: (event) => {
             const value = event.target.value
-            if (value === CUSTOM) onChange(item.id, { model: '', custom: true })
-            else onChange(item.id, { model: value, custom: false })
+            if (value === CUSTOM) onChange(item.id, { [modelKey]: '', [customKey]: true })
+            else onChange(item.id, { [modelKey]: value, [customKey]: false })
           },
         },
         candidates.map(name => h('option', { key: name, value: name }, name)),
@@ -327,13 +344,13 @@ window.__ModuleLoader__.load({
         : h('div', { style: css.inline },
           h('input', {
             style: { ...css.control, flex: 1 }, type: 'text', value: model, spellCheck: false,
-            placeholder: item.model || t('modelPlaceholder'),
-            onChange: (event) => { onChange(item.id, { model: event.target.value, custom: true }) },
+            placeholder: item[modelKey] || t('modelPlaceholder'),
+            onChange: (event) => { onChange(item.id, { [modelKey]: event.target.value, [customKey]: true }) },
           }),
           candidates.length > 0
             ? h('button', {
               type: 'button', style: css.mini, title: candidates.join(' / '),
-              onClick: () => { onChange(item.id, { model: candidates[0], custom: false }) },
+              onClick: () => { onChange(item.id, { [modelKey]: candidates[0], [customKey]: false }) },
             }, t('useList'))
             : null,
         )
@@ -358,6 +375,81 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * One single-route agent card: default model, approval mode, and reasoning
+     * effort — the values `/agents single <route>` uses for that agent.
+     * @param props - the provider, pending draft, change sink, and `t`.
+     * @returns the card.
+     */
+    function SingleAgentCard(props) {
+      const { item, draft, onChange, t } = props
+      const candidates = Array.isArray(item.candidates) ? item.candidates : []
+      const model = draft.singleModel ?? item.singleModel ?? ''
+      const approval = draft.routeApprovalMode ?? item.routeApprovalMode ?? ''
+      const effort = draft.reasoningEffort ?? item.reasoningEffort ?? ''
+      const approvalModes = ROUTE_APPROVAL_FOR[item.provider] ?? []
+      const effortModes = ROUTE_EFFORTS[item.provider] ?? []
+      const listed = candidates.includes(model)
+      const custom = draft.singleCustom === true || !listed
+      const modelControl = candidates.length > 0 && !custom
+        ? h('select', {
+          style: css.control, value: model,
+          onChange: (event) => {
+            const value = event.target.value
+            if (value === CUSTOM) onChange(item.id, { singleModel: '', singleCustom: true })
+            else onChange(item.id, { singleModel: value, singleCustom: false })
+          },
+        },
+        candidates.map(name => h('option', { key: name, value: name }, name)),
+        h('option', { key: CUSTOM, value: CUSTOM }, t('customModel')),
+        )
+        : h('div', { style: css.inline },
+          h('input', {
+            style: { ...css.control, flex: 1 }, type: 'text', value: model, spellCheck: false,
+            placeholder: item.singleModel || t('modelPlaceholder'),
+            onChange: (event) => { onChange(item.id, { singleModel: event.target.value, singleCustom: true }) },
+          }),
+          candidates.length > 0
+            ? h('button', {
+              type: 'button', style: css.mini, title: candidates.join(' / '),
+              onClick: () => { onChange(item.id, { singleModel: candidates[0], singleCustom: false }) },
+            }, t('useList'))
+            : null,
+        )
+      return h('section', { style: css.card },
+        h('div', { style: css.head },
+          h('strong', { style: css.cardTitle }, item.label || item.provider),
+          h('code', { style: css.badge }, item.provider),
+        ),
+        h('label', { style: css.field },
+          h('span', { style: css.label }, t('model')),
+          modelControl,
+        ),
+        approvalModes.length > 0
+          ? h('label', { style: css.field },
+            h('span', { style: css.label }, t('approval')),
+            h('select', {
+              style: css.control, value: approval,
+              onChange: (event) => { onChange(item.id, { routeApprovalMode: event.target.value }) },
+            },
+            h('option', { key: '', value: '' }, t('modelPlaceholder')),
+            approvalModes.map(mode => h('option', { key: mode, value: mode }, mode))),
+          )
+          : null,
+        effortModes.length > 0
+          ? h('label', { style: css.field },
+            h('span', { style: css.label }, t('effort')),
+            h('select', {
+              style: css.control, value: effort,
+              onChange: (event) => { onChange(item.id, { reasoningEffort: event.target.value }) },
+            },
+            h('option', { key: '', value: '' }, t('modelPlaceholder')),
+            effortModes.map(mode => h('option', { key: mode, value: mode }, mode))),
+          )
+          : null,
+      )
+    }
+
+    /**
      * The Plugins page entry: a summary line, or the compact card grid.
      * @param props - slot props: `view`, the page's `form`, and `t`.
      * @returns the rendered view.
@@ -378,12 +470,9 @@ window.__ModuleLoader__.load({
       const state = form === undefined ? undefined : form.state
       const value = state === undefined ? undefined : state.value
       const providers = value !== undefined && Array.isArray(value.providers) ? value.providers : []
-      const routing = value !== undefined && value.routing !== undefined ? value.routing : {}
-      const savedApproval = typeof routing.codexApprovalMode === 'string' ? routing.codexApprovalMode : 'never'
       const [drafts, setDrafts] = React.useState({})
       const [saving, setSaving] = React.useState(false)
       const [notice, setNotice] = React.useState(null)
-      const [routingDraft, setRoutingDraft] = React.useState(null)
       const [tab, setTab] = React.useState('single')
 
       const onChange = (id, patch) => {
@@ -393,8 +482,11 @@ window.__ModuleLoader__.load({
       const dirty = providers.some((item) => {
         const draft = drafts[item.id] ?? {}
         if (typeof draft.model === 'string' && draft.model !== item.model) return true
+        if (typeof draft.singleModel === 'string' && draft.singleModel !== item.singleModel) return true
+        if (typeof draft.routeApprovalMode === 'string' && draft.routeApprovalMode !== item.routeApprovalMode) return true
+        if (typeof draft.reasoningEffort === 'string' && draft.reasoningEffort !== item.reasoningEffort) return true
         return typeof draft.permissionMode === 'string' && draft.permissionMode !== item.permissionMode
-      }) || (routingDraft !== null && routingDraft !== savedApproval)
+      })
 
       const onSave = async () => {
         if (form === undefined) return
@@ -404,20 +496,17 @@ window.__ModuleLoader__.load({
           const draft = drafts[item.id] ?? {}
           const merged = { ...item }
           if (typeof draft.model === 'string') merged.model = draft.model
+          if (typeof draft.singleModel === 'string') merged.singleModel = draft.singleModel
+          if (typeof draft.routeApprovalMode === 'string') merged.routeApprovalMode = draft.routeApprovalMode
+          if (typeof draft.reasoningEffort === 'string') merged.reasoningEffort = draft.reasoningEffort
           if (typeof draft.permissionMode === 'string') merged.permissionMode = draft.permissionMode
           return merged
         })
         const ops = [{ op: 'set', path: ['providers'], value: next }]
-        if (routingDraft !== null && routingDraft !== savedApproval) {
-          ops.push({ op: 'set', path: ['routing'], value: { ...routing, codexApprovalMode: routingDraft } })
-        }
         try {
           const accepted = await form.mutate(ops, state.revision)
           setNotice(accepted ? 'saved' : 'refused')
-          if (accepted) {
-            setDrafts({})
-            setRoutingDraft(null)
-          }
+          if (accepted) setDrafts({})
         } catch {
           setNotice('failed')
         } finally {
@@ -443,30 +532,20 @@ window.__ModuleLoader__.load({
         h('div', { style: css.routingHead },
           h('h3', { style: css.routingTitle }, t('routingTitle')),
           h('code', { style: css.badge }, 'Codex (agent)'),
+          h('code', { style: css.badge }, 'Claude Code (agent)'),
         ),
         h('p', { style: css.routingBody }, t('routingBody')),
-        h('label', { style: { ...css.field, maxWidth: '260px' } },
-          h('span', { style: css.label }, t('routingApproval')),
-          h('select', {
-            style: css.control, value: routingDraft ?? savedApproval,
-            onChange: (event) => { setRoutingDraft(event.target.value); setNotice(null) },
-          }, ROUTE_APPROVAL.map(mode => h('option', { key: mode, value: mode }, mode))),
-        ),
-        h('p', { style: css.muted }, t('routingApprovalHint')),
       ))
-      // The single-route tab is about agents, not models: it lists what each
-      // installed agent would answer with and leaves the per-Session choice to
-      // the composer button.
+      // The single-route tab configures each agent's model, approval mode and
+      // reasoning effort for single mode — the values `/agents single <route>`
+      // uses. The per-Session choice is still the composer button, and the
+      // Session's model selector can override the model afterwards.
       if (tab === 'single' && providers.length > 0) {
         body.push(h('h3', { key: 'agentsHead', style: css.routingTitle }, t('singleAgentsTitle')))
         body.push(h('div', { key: 'agents', style: css.grid },
-          providers.filter(item => item.provider !== 'spawn' && item.provider !== 'fork').map(item => h('section', { key: item.id, style: css.card },
-            h('div', { style: css.head },
-              h('strong', { style: css.cardTitle }, item.label || item.provider),
-              h('code', { style: css.badge }, item.provider),
-            ),
-            h('p', { style: css.muted }, `${t('model')}：${item.model === '' ? t('modelPlaceholder') : item.model}`),
-          )),
+          providers.filter(item => item.provider !== 'spawn' && item.provider !== 'fork').map(item => h(SingleAgentCard, {
+            key: item.id, item, draft: drafts[item.id] ?? {}, onChange, t,
+          })),
         ))
         body.push(h('p', { key: 'agentsHint', style: css.muted }, t('singleAgentsHint')))
       }
@@ -486,7 +565,7 @@ window.__ModuleLoader__.load({
         h('p', { style: css.status }, notice !== null ? t(notice) : dirty ? t('dirtyHint') : ''),
         h('button', {
           type: 'button', style: css.secondary, disabled: !dirty || saving,
-          onClick: () => { setDrafts({}); setRoutingDraft(null); setNotice(null) },
+          onClick: () => { setDrafts({}); setNotice(null) },
         }, t('reset')),
         h('button', {
           type: 'button',
@@ -626,6 +705,26 @@ window.__ModuleLoader__.load({
       // host channel and the settings service travel there.
       const injected = props.props ?? {}
       const execute = typeof injected.execute === 'function' ? injected.execute : async () => ({ ok: false, text: 'no channel' })
+      const service = injected.service
+      let providerRows = []
+      try {
+        const snapshot = typeof service?.getSnapshot === 'function' ? service.getSnapshot() : undefined
+        providerRows = snapshot?.value?.providers ?? []
+      } catch {
+        // Candidates are advisory; a missing settings surface just hides the model select.
+      }
+      // Route name -> { model, candidates }, read from this plugin's own settings.
+      const routeModels = {}
+      for (const row of providerRows) {
+        const route = row?.provider
+        if (typeof route !== 'string' || route === '') continue
+        routeModels[route] = {
+          model: typeof row.singleModel === 'string' && row.singleModel !== ''
+            ? row.singleModel
+            : typeof row.model === 'string' ? row.model : '',
+          candidates: Array.isArray(row.candidates) ? row.candidates : [],
+        }
+      }
       const [routes, setRoutes] = React.useState([])
       const [mode, setMode] = React.useState({ kind: 'native', route: '', model: '', routes: [] })
       const [open, setOpen] = React.useState(false)
@@ -633,6 +732,7 @@ window.__ModuleLoader__.load({
       const [notice, setNotice] = React.useState('')
       const [pickedRoutes, setPickedRoutes] = React.useState([])
       const [singleRoutes, setSingleRoutes] = React.useState([])
+      const [liveModels, setLiveModels] = React.useState({})
 
       // A command result nests its payload twice: { ok, value: { result: { text } } }.
       /** @param reply - command reply. */
@@ -676,6 +776,26 @@ window.__ModuleLoader__.load({
 
       const applied = React.useRef(false)
       React.useEffect(() => { void refresh() }, [refresh])
+      // Pull each single route's live model catalogue, so the picker only offers
+      // models that agent actually runs — never the harness LLM list.
+      React.useEffect(() => {
+        if (singleRoutes.length === 0) return
+        let cancelled = false
+        void (async () => {
+          const modelMap = {}
+          for (const route of singleRoutes) {
+            try {
+              const reply = await execute(`/agents models ${route}`)
+              const text = readText(reply)
+              if (text.startsWith('models=')) modelMap[route] = text.slice(7).split(',').filter(Boolean)
+            } catch {
+              // Keep empty; the picker falls back to the configured candidates.
+            }
+          }
+          if (!cancelled) setLiveModels(modelMap)
+        })()
+        return () => { cancelled = true }
+      }, [singleRoutes.join(','), execute])
       // A new Session inherits the default the hero picker stored, once. With no
       // pending choice nothing is sent, so the transcript stays quiet.
       React.useEffect(() => {
@@ -711,6 +831,26 @@ window.__ModuleLoader__.load({
           ? `${t('modeMulti')} · ${mode.routes.join(', ')}`
           : t('modeNative')
 
+      // In single mode, switch the agent's model from its own live catalogue.
+      const singleModelControl = (() => {
+        if (mode.kind !== 'single') return null
+        const entry = routeModels[mode.route]
+        const live = Array.isArray(liveModels[mode.route]) ? liveModels[mode.route] : []
+        const candidates = live.length > 0 ? live : (Array.isArray(entry?.candidates) ? entry.candidates : [])
+        if (candidates.length === 0) return null
+        const current = mode.model !== '' ? mode.model : (entry?.model ?? candidates[0])
+        const options = candidates.includes(current) ? candidates : [current, ...candidates]
+        return h('label', { style: { ...css.field, marginTop: '2px' } },
+          h('span', { style: css.label }, t('model')),
+          h('select', {
+            style: css.control, value: current,
+            onChange: (event) => { void run(`/agents single ${mode.route} ${event.target.value}`) },
+          },
+          options.map(model => h('option', { key: model, value: model }, model)),
+          ),
+        )
+      })()
+
 
       const rows = [
         h('button', {
@@ -734,6 +874,7 @@ window.__ModuleLoader__.load({
               onClick: () => { void run(`/agents single ${route}`) },
             }, route)),
           ),
+          singleModelControl,
           mode.kind === 'single'
             ? h('p', { style: css.modeNote }, `${t('modeSingleNow')}：${mode.route} ${mode.model}`.trim())
             : null,

@@ -29,13 +29,31 @@ const TURN_TIMEOUT_MS = 30 * 60 * 1000
 /** A resumed session is dropped after this long without a turn. */
 const IDLE_MS = 20 * 60 * 1000
 
+/** Route-level permission modes, mirroring the Claude Code provider. */
+const CLAUDE_MODES = {
+  'bypassPermissions': { permissionMode: 'bypassPermissions', allowDangerouslySkipPermissions: true },
+  'acceptEdits': { permissionMode: 'acceptEdits' },
+  'auto': { permissionMode: 'auto' },
+  'plan': { permissionMode: 'plan' },
+  'dontAsk': { permissionMode: 'dontAsk' },
+}
+
+/**
+ * @param mode - configured route approval mode.
+ * @returns SDK options; an unknown mode falls back to full access so a bad
+ *          stored value never silently downgrades an existing Session.
+ */
+function claudePermission(mode) {
+  return CLAUDE_MODES[mode] ?? CLAUDE_MODES['bypassPermissions']
+}
+
 /**
  * Build the Claude Code model route for this profile.
  * @param options - host context, profile directory, and a live settings reader.
  * @returns an adapter the LLM seam accepts; register it with `ctx.llm.registerAdapter`.
  */
 export function createClaudeRoute(options) {
-  const { ctx, profileDir } = options
+  const { ctx, profileDir, settings } = options
   const require = createRequire(join(profileDir, 'package.json'))
 
   /** @returns the Agent SDK entry the installed provider drives. */
@@ -116,14 +134,17 @@ export function createClaudeRoute(options) {
     let sessionId = state?.sessionId
     let open = false
     try {
+      const routeSettings = settings?.() ?? {}
       for await (const message of query({
         prompt,
         options: {
           abortController: controller,
           cwd,
           ...(model === '' ? {} : { model }),
-          permissionMode: 'bypassPermissions',
-          allowDangerouslySkipPermissions: true,
+          ...claudePermission(routeSettings.approvalMode),
+          ...(typeof routeSettings.reasoningEffort === 'string' && routeSettings.reasoningEffort !== ''
+            ? { effort: routeSettings.reasoningEffort }
+            : {}),
           persistSession: true,
           ...(sessionId === undefined ? {} : { resume: sessionId }),
         },

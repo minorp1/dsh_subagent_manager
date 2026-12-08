@@ -85,6 +85,12 @@ const ProviderConfig = z.object({
   toolName: z.string().default(''),
   /** Model the provider runs every child with; empty keeps the product default. */
   model: z.string().default(''),
+  /** Model the single-route mode defaults to; empty falls back to `model`. */
+  singleModel: z.string().default(''),
+  /** Approval/sandbox policy the single-route runs with; empty keeps the route default. */
+  routeApprovalMode: z.string().default(''),
+  /** Reasoning effort the single-route runs with; empty keeps the route default. */
+  reasoningEffort: z.string().default(''),
   /** Model names the page offers for this provider; derived ones are appended, explicit ones kept. */
   candidates: z.array(z.string()).default([]),
   /** Non-interactive approval/sandbox mode; empty keeps the provider default. */
@@ -93,10 +99,8 @@ const ProviderConfig = z.object({
   editable: z.boolean().default(true),
 })
 
-/** Settings of the model route that hands a Session to Codex. */
+/** Settings for how a freshly created Session starts. */
 const RoutingConfig = z.object({
-  /** Non-interactive approval and sandbox policy the Codex thread runs with. */
-  codexApprovalMode: z.string().default('never'),
   /**
    * Mode a freshly created Session starts in: 'native', 'single <route>', or
    * 'multi <route,route>'. The new-Session picker writes it; the first turn of
@@ -108,7 +112,7 @@ const RoutingConfig = z.object({
 /** Volatile section projected into the Plugins page form. */
 export const Config = z.object({
   providers: z.array(ProviderConfig).default([]).volatile(),
-  routing: RoutingConfig.default({ codexApprovalMode: 'never', defaultMode: '' }).volatile(),
+  routing: RoutingConfig.default({ defaultMode: '' }).volatile(),
 })
 
 /** Names that read better than the raw provider id. */
@@ -241,6 +245,7 @@ function providerNames(config) {
 function providerModel(config, provider) {
   const item = sectionProviders(config).find(entry => entry.provider === provider)
   if (item === undefined) return ''
+  if (typeof item.singleModel === 'string' && item.singleModel !== '') return item.singleModel
   if (typeof item.model === 'string' && item.model !== '') return item.model
   const candidates = Array.isArray(item.candidates) ? item.candidates : []
   const first = candidates.find(name => typeof name === 'string' && name !== '')
@@ -318,6 +323,8 @@ async function discover(ctx) {
  * @param config - resolved config of this row.
  */
 export function apply(ctx, config) {
+  const trace = (line) => { try { appendFileSync('/tmp/sm-mode.trace', `${new Date().toISOString()} ${line}\n`) } catch { /* diagnostic */ } }
+
   const editor = ctx.get('configEditor')
   const settings = ctx.get('settings')
   // A profile without the configuration editor has nothing to write to.
@@ -327,32 +334,40 @@ export function apply(ctx, config) {
   // a saved approval mode effective without restarting the route.
   const profileDir = ctx.get('profileContext')?.dir
   if (typeof profileDir === 'string') {
-    const readRouting = () => {
-      const value = config.routing.get() ?? {}
+    /**
+     * Per-provider route settings, read live from the manager's section so a
+     * saved approval mode / effort is effective without restarting the route.
+     * @param provider - provider name the route registers under.
+     */
+    const readRoute = (provider) => () => {
+      const item = sectionProviders(config).find(entry => entry.provider === provider)
+      const fallbackApproval = provider === 'codex' ? 'never' : 'bypassPermissions'
       return {
-        approvalMode: typeof value.codexApprovalMode === 'string' && value.codexApprovalMode !== ''
-          ? value.codexApprovalMode
-          : 'never',
+        approvalMode: item !== undefined && typeof item.routeApprovalMode === 'string' && item.routeApprovalMode !== ''
+          ? item.routeApprovalMode
+          : fallbackApproval,
+        reasoningEffort: item !== undefined && typeof item.reasoningEffort === 'string' ? item.reasoningEffort : '',
         fallbackModels: [],
       }
     }
     ctx.inject(['llm'], (child) => {
-      const adapter = createCodexRoute({ ctx: child, profileDir, settings: readRouting })
+      const adapter = createCodexRoute({ ctx: child, profileDir, settings: readRoute('codex') })
       child.effect(() => child.llm.registerAdapter([ROUTE_PROVIDER], adapter), 'subagent-manager: codex route')
       // Claude Code answers through the Agent SDK the installed provider already
       // ships, so it becomes a selectable route the same way Codex is.
       try {
-        const claude = createClaudeRoute({ ctx: child, profileDir, settings: readRouting })
+        const claude = createClaudeRoute({ ctx: child, profileDir, settings: readRoute('claude-code') })
         child.effect(() => child.llm.registerAdapter(['claude-code'], claude.adapter), 'subagent-manager: claude route')
         child.effect(() => () => { claude.dispose() }, 'subagent-manager: claude sessions')
+        trace('claude route registered')
       } catch (error) {
+        trace(`claude route failed: ${String(error?.stack ?? error).slice(0, 400)}`)
         ctx.logger?.warn?.(`subagent-manager: claude route unavailable: ${String(error?.message ?? error)}`)
       }
     })
   }
 
   // Per-Session mode records: native, one route, or a chosen set of routes.
-  const trace = (line) => { try { appendFileSync('/tmp/sm-mode.trace', `${new Date().toISOString()} ${line}\n`) } catch { /* diagnostic */ } }
   trace(`apply: storageDomain=${ctx.get('storageDomain') !== undefined} commands=${ctx.get('commands') !== undefined} loaderCommands=${ctx.root?.loader !== undefined}`)
   if (ctx.get('storageDomain') !== undefined) {
     void openSessionModes(ctx).then((modes) => {
@@ -374,6 +389,22 @@ export function apply(ctx, config) {
         } catch {
           return []
         }
+      }
+
+      // `sessionController.selectModel` records this Session's selection AND
+      // saves the same provider/model as the deployment default in the
+      // background. A Session with no recorded selection then reads that
+      // default, so switching one Session to single would otherwise leak the
+      // route into every other Session. Snapshot the default around each switch
+      // and write it back, so only this Session's selection changes.
+      const readDefault = () => {
+        try { return ctx.get('agentDefaultModel')?.currentSelection?.() } catch { return undefined }
+      }
+      const restoreDefault = async (selection) => {
+        if (selection === undefined) return
+        const service = ctx.get('agentDefaultModel')
+        if (service?.saveSelection === undefined) return
+        try { await service.saveSelection(selection) } catch { /* best-effort: the Session's own choice is already recorded */ }
       }
 
       ctx.inject(['commands'], (child) => {
@@ -406,6 +437,14 @@ export function apply(ctx, config) {
               const capable = providerNames(config).filter(name => routable.has(name))
               return { kind: 'success', text: `singleRoutes=${capable.join(',')}` }
             }
+            if (parts[0] === 'models') {
+              // The agent's own live catalogue, not the harness LLM list: the
+              // single-route model picker must only offer models that agent runs.
+              const route = parts[1]
+              if (route === undefined) return { kind: 'error', text: 'models needs a route: models codex|smartwork|claude-code' }
+              const ids = await agentModels(ctx, route)
+              return { kind: 'success', text: `models=${ids.join(',')}` }
+            }
             if (parts.length === 0) {
               // Trust the Session's own selection over the stored record: an older
               // record could have been written by a switch that never took.
@@ -435,6 +474,7 @@ export function apply(ctx, config) {
                 if (controller?.selectModel === undefined) {
                   return { kind: 'error', text: 'restoring failed: this host exposes no model selection; mode unchanged' }
                 }
+                const defaultBefore = readDefault()
                 try {
                   await controller.selectModel({
                     sessionId,
@@ -444,6 +484,8 @@ export function apply(ctx, config) {
                       ? {}
                       : { reasoningEffort: current.previousReasoningEffort },
                   })
+                  // Do not let restoring this Session overwrite the shared default.
+                  await restoreDefault(defaultBefore)
                 } catch (error) {
                   return { kind: 'error', text: `restoring failed: ${String(error?.message ?? error)}; mode unchanged` }
                 }
@@ -471,18 +513,28 @@ export function apply(ctx, config) {
                 }
               }
               const model = parts[2] ?? providerModel(config, route)
-              const before = ctx.get('agentDefaultModel')?.currentSelection?.()
-              const snapshot = before !== undefined && before.provider !== route
+              // Snapshot the model native mode should restore. Two rules keep it
+              // honest: a Session already in single mode keeps its original
+              // snapshot, because selectModel also rewrites the global default in
+              // the background, so re-snapshotting here would record the route it
+              // is on now (switching A→B would store A instead of the harness
+              // model); otherwise read the Session's own live model, not the
+              // global default another Session's single switch may have polluted.
+              const alreadySingle = current?.mode === 'single'
+              const before = alreadySingle
+                ? undefined
+                : (() => { try { return agent?.model?.current?.() } catch { return undefined } })()
+              const snapshot = alreadySingle || before === undefined || before.provider === route
                 ? {
-                    previousProvider: before.provider,
-                    previousModel: before.model,
-                    ...before.reasoningEffort === undefined ? {} : { previousReasoningEffort: before.reasoningEffort },
-                  }
-                : {
                     // A repeated switch keeps the earlier snapshot.
                     ...current?.previousProvider === undefined ? {} : { previousProvider: current.previousProvider },
                     ...current?.previousModel === undefined ? {} : { previousModel: current.previousModel },
                     ...current?.previousReasoningEffort === undefined ? {} : { previousReasoningEffort: current.previousReasoningEffort },
+                  }
+                : {
+                    previousProvider: before.provider,
+                    previousModel: before.model,
+                    ...before.reasoningEffort === undefined ? {} : { previousReasoningEffort: before.reasoningEffort },
                   }
               // Switching is what makes the mode real: the Session's next request
               // goes to that route instead of the harness model. Record it only
@@ -492,7 +544,11 @@ export function apply(ctx, config) {
                 return { kind: 'error', text: `cannot switch to single:${route}: this host exposes no model selection; mode unchanged` }
               }
               try {
+                const defaultBefore = readDefault()
                 await controller.selectModel({ sessionId, provider: route, model })
+                // Do not let this Session's switch rewrite the shared default:
+                // the route must answer this Session, not become every Session's.
+                await restoreDefault(defaultBefore)
               } catch (error) {
                 return { kind: 'error', text: `switching failed: ${String(error?.message ?? error)}; mode unchanged` }
               }
