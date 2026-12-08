@@ -129,6 +129,8 @@ window.__ModuleLoader__.load({
 
     /** Compact card and control styling over host theme tokens. */
     const css = {
+      heroRow: { display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', justifyContent: 'center', marginBottom: '4px' },
+      heroLabel: { fontSize: '12px', color: 'var(--dsw-alias-label-secondary)' },
       dockRoot: { position: 'relative', display: 'inline-flex' },
       dockButton: {
         display: 'inline-flex', alignItems: 'center', gap: '5px', height: '24px',
@@ -490,6 +492,48 @@ window.__ModuleLoader__.load({
     }
 
 
+
+    /**
+     * Mode picker for the new-Session screen, where no Session exists yet: it
+     * stores the default this plugin applies to the first turn.
+     * @param props - the settings service, current default, and `t`.
+     * @returns the pill row.
+     */
+    function HeroMode(props) {
+      const { service, t } = props
+      const snapshot = React.useSyncExternalStore(service.subscribe, service.getSnapshot)
+      const routing = snapshot?.value?.routing ?? {}
+      const current = typeof routing.defaultMode === 'string' ? routing.defaultMode : ''
+      const [notice, setNotice] = React.useState('')
+      const choices = [
+        { id: 'native', label: t('modeNative') },
+        { id: 'single codex', label: `${t('modeSingle')} · Codex` },
+        { id: 'multi smartwork', label: `${t('modeMulti')} · SmartWork` },
+      ]
+      const pick = async (id) => {
+        try {
+          const value = id === 'native' ? '' : id
+          const accepted = await service.mutate(
+            [{ op: 'set', path: ['routing'], value: { ...routing, defaultMode: value } }],
+            snapshot?.revision,
+          )
+          setNotice(accepted === false ? t('modeFailed') : '')
+        } catch (error) {
+          setNotice(String(error?.message ?? error).slice(0, 60))
+        }
+      }
+      return h('div', { style: css.heroRow },
+        h('span', { style: css.heroLabel }, t('modeTitle')),
+        ...choices.map(choice => h('button', {
+          key: choice.id,
+          type: 'button',
+          style: current === (choice.id === 'native' ? '' : choice.id) ? css.modeChipOn : css.modeChip,
+          onClick: () => { void pick(choice.id) },
+        }, choice.label)),
+        notice === '' ? null : h('span', { style: css.heroLabel }, notice),
+      )
+    }
+
     /**
      * Parse the answer of `/agents` into the three-field mode record.
      * @param text - command result text, `mode=…`.
@@ -573,7 +617,14 @@ window.__ModuleLoader__.load({
         }
       }, [sessionId, execute])
 
+      const applied = React.useRef(false)
       React.useEffect(() => { void refresh() }, [refresh])
+      // A new Session inherits the default the hero picker stored, once.
+      React.useEffect(() => {
+        if (applied.current || sessionId === undefined) return
+        applied.current = true
+        void execute('/agents default')
+      }, [sessionId, execute])
 
       /** @param line - command line to run. */
       const run = async (line) => {
@@ -730,6 +781,14 @@ window.__ModuleLoader__.load({
             },
           }),
         }, ModeDock) })
+        try { window.__SM_SLOTS__.push('conversation.hero.options') } catch { /* marker */ }
+        yield ctx.slots.inject('conversation.hero.options', () => ctx.slots.register({
+          name: 'conversation.hero.options',
+          id: 'subagent-default-mode',
+          order: 30,
+          locale: NS,
+          inject: () => ({ props: { service, t } }),
+        }, HeroMode))
         try { window.__SM_DOCK__.push('injected') } catch { /* marker */ }
         try { window.__SM_SLOTS__.push('sidebar.panellist') } catch { /* marker */ }
         yield ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({

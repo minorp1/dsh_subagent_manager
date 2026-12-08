@@ -96,12 +96,18 @@ const ProviderConfig = z.object({
 const RoutingConfig = z.object({
   /** Non-interactive approval and sandbox policy the Codex thread runs with. */
   codexApprovalMode: z.string().default('never'),
+  /**
+   * Mode a freshly created Session starts in: 'native', 'single <route>', or
+   * 'multi <route,route>'. The new-Session picker writes it; the first turn of
+   * the Session applies it.
+   */
+  defaultMode: z.string().default(''),
 })
 
 /** Volatile section projected into the Plugins page form. */
 export const Config = z.object({
   providers: z.array(ProviderConfig).default([]).volatile(),
-  routing: RoutingConfig.default({ codexApprovalMode: 'never' }).volatile(),
+  routing: RoutingConfig.default({ codexApprovalMode: 'never', defaultMode: '' }).volatile(),
 })
 
 /** Names that read better than the raw provider id. */
@@ -313,8 +319,16 @@ export function apply(ctx, config) {
           input: { hint: 'native | single codex gpt-6-astra | multi codex,claude' },
           handler: async ({ agent, rawInput }) => {
             const sessionId = agent.session?.id ?? agent.id
-            const parts = rawInput.trim().split(/\s+/).filter(Boolean)
-            const current = modes.get(sessionId)
+            let parts = rawInput.trim().split(/\s+/).filter(Boolean)
+            const stored = modes.get(sessionId)
+            if (parts[0] === 'default') {
+              // A new Session asks once; an explicit choice of this Session wins.
+              if (stored !== undefined) return { kind: 'success', text: 'mode=kept' }
+              const configured = routingConfig().defaultMode
+              if (typeof configured !== 'string' || configured.trim() === '') return { kind: 'success', text: 'mode=skip' }
+              parts = configured.trim().split(/\s+/).filter(Boolean)
+            }
+            const current = stored
             if (parts[0] === 'routes') {
               // The dock asks which subagents exist instead of reading settings.
               return { kind: 'success', text: `routes=${providerNames(config).join(',')}` }
@@ -414,6 +428,12 @@ export function apply(ctx, config) {
   // the write runs outside it.
   const als = ctx.get('hmr')?.executing
   const outsideQueue = typeof als?.exit === 'function' ? fn => als.exit(fn) : fn => fn()
+
+  /** @returns the live routing settings of this plugin. */
+  const routingConfig = () => {
+    const value = config.routing.get()
+    return value !== null && typeof value === 'object' ? value : {}
+  }
 
   /** @returns the section as detached copies. */
   const readSection = () => {
