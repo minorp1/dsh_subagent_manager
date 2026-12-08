@@ -167,6 +167,49 @@ async function dshModels(ctx) {
   return ids
 }
 
+
+/**
+ * Read the provider names the installed rows expose, without a catalogue call.
+ * @param ctx - host context of this plugin.
+ * @returns unique provider names a Session may route to.
+ */
+function providerNames(ctx) {
+  const names = []
+  try {
+    for (const entry of ctx.root.loader.entries()) {
+      const effective = plain(entry.fiber?.effectiveConfig)
+      const name = stringOf(effective, 'providerName')
+      if (name !== '' && name !== 'spawn' && name !== 'fork') names.push(name)
+    }
+  } catch {
+    // A tree without a loader exposes no providers.
+  }
+  return [...new Set(names)]
+}
+
+/**
+ * Read the model one provider row currently runs with.
+ * @param ctx - host context of this plugin.
+ * @param provider - provider name to look up.
+ * @returns the configured model, the first candidate, or '' when unknown.
+ */
+function providerModel(ctx, provider) {
+  try {
+    for (const entry of ctx.root.loader.entries()) {
+      const effective = plain(entry.fiber?.effectiveConfig)
+      if (stringOf(effective, 'providerName') !== provider) continue
+      const model = stringOf(effective, 'model')
+      if (model !== '') return model
+      const candidates = Array.isArray(effective?.candidates) ? effective.candidates : []
+      const first = candidates.find(name => typeof name === 'string' && name !== '')
+      if (first !== undefined) return first
+    }
+  } catch {
+    // Fall through to the empty answer.
+  }
+  return ''
+}
+
 /**
  * Collect the installed providers and the delegation tools that select them.
  * @param ctx - host context of this plugin.
@@ -274,6 +317,10 @@ export function apply(ctx, config) {
             const sessionId = agent.session?.id ?? agent.id
             const parts = rawInput.trim().split(/\s+/).filter(Boolean)
             const current = modes.get(sessionId)
+            if (parts[0] === 'routes') {
+              // The dock asks which subagents exist instead of reading settings.
+              return { kind: 'success', text: `routes=${providerNames(ctx).join(',')}` }
+            }
             if (parts.length === 0) {
               const shown = current === undefined
                 ? 'native'
@@ -312,7 +359,7 @@ export function apply(ctx, config) {
             if (mode === 'single') {
               const route = parts[1]
               if (route === undefined) return { kind: 'error', text: 'single needs a route: single codex|claude-code' }
-              const model = parts[2] ?? ''
+              const model = parts[2] ?? providerModel(ctx, route)
               const before = ctx.get('agentDefaultModel')?.currentSelection?.()
               const snapshot = before !== undefined && before.provider !== route
                 ? {

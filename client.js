@@ -14,6 +14,9 @@
 window.__ModuleLoader__.load({
   id: '@local/dsh-subagent-manager',
   factory(require) {
+    // Load markers: the browser half has stayed invisible without an error, so
+    // each stage records itself and one console command shows where it stops.
+    try { window.__SM_LOADED__ = '0.8.10' } catch { /* not a browser */ }
     const React = require('react')
     const h = React.createElement
     /** Locale namespace owned by this page. */
@@ -535,7 +538,13 @@ window.__ModuleLoader__.load({
      * @returns the dock control.
      */
     function ModeDock(props) {
-      const { sessionId, t, providers } = props
+      const { sessionId } = props
+      const t = typeof props.t === 'function' ? props.t : key => key
+      // The slot hands the entry's own inject result back under `props`, so the
+      // host channel and the settings service travel there.
+      const injected = props.props ?? {}
+      const execute = typeof injected.execute === 'function' ? injected.execute : async () => ({ ok: false, text: 'no channel' })
+      const [routes, setRoutes] = React.useState([])
       const [mode, setMode] = React.useState({ kind: 'native', route: '', model: '', routes: [] })
       const [open, setOpen] = React.useState(false)
       const [busy, setBusy] = React.useState(false)
@@ -549,12 +558,15 @@ window.__ModuleLoader__.load({
       const refresh = React.useCallback(async () => {
         if (sessionId === undefined) return
         try {
-          const result = await ctx.remote.commands.execute(sessionId, '/agents', [])
+          const result = await execute('/agents')
           setMode(parseMode(readText(result?.text ?? result?.result?.text)))
+          const listed = await execute('/agents routes')
+          const text = readText(listed?.text ?? listed?.result?.text)
+          if (text.startsWith('routes=')) setRoutes(text.slice(7).split(',').filter(Boolean))
         } catch {
-          // Leave the last known mode; the button still opens the menu.
+          // Leave the last known state; the menu still opens.
         }
-      }, [sessionId])
+      }, [sessionId, execute])
 
       React.useEffect(() => { void refresh() }, [refresh])
 
@@ -564,7 +576,7 @@ window.__ModuleLoader__.load({
         setBusy(true)
         setNotice('')
         try {
-          const result = await ctx.remote.commands.execute(sessionId, line, [])
+          const result = await execute(line)
           const text = readText(result?.text ?? result?.result?.text ?? result?.message)
           if (result?.ok === false) {
             setNotice(text === '' ? t('modeFailed') : text)
@@ -585,13 +597,6 @@ window.__ModuleLoader__.load({
           ? `${t('modeMulti')} · ${mode.routes.join(', ')}`
           : t('modeNative')
 
-      const routes = providers.map(item => item.id)
-      const chosenSingle = mode.kind === 'single' ? mode.route : routes[0]
-      const singleProvider = providers.find(item => item.id === chosenSingle)
-      const modelOf = (item) => {
-        const candidate = Array.isArray(item?.candidates) ? item.candidates[0] : undefined
-        return item?.model !== undefined && item.model !== '' ? item.model : candidate
-      }
 
       const rows = [
         h('button', {
@@ -610,11 +615,7 @@ window.__ModuleLoader__.load({
             routes.map(route => h('button', {
               key: route, type: 'button', disabled: busy,
               style: mode.kind === 'single' && mode.route === route ? css.modeChipOn : css.modeChip,
-              onClick: () => {
-                const item = providers.find(entry => entry.id === route)
-                const model = modelOf(item) ?? ''
-                void run(`/agents single ${route}${model === '' ? '' : ` ${model}`}`)
-              },
+              onClick: () => { void run(`/agents single ${route}`) },
             }, route)),
           ),
           mode.kind === 'single'
@@ -664,8 +665,12 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'locale', 'configForms'],
-      apply(ctx) {
+      inject: ['slots', 'locale', 'configForms', 'remote', 'remote.commands'],
+      async *apply(ctx) {
+        try {
+          window.__SM_APPLIED__ = '0.8.10'
+          window.__SM_SLOTS__ = []
+        } catch { /* not a browser */ }
         const t = ctx.locale.bind(NS)
         const service = ctx.configForms.get('subagent-manager')
         ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'subagent-manager: dictionaries')
@@ -681,51 +686,54 @@ window.__ModuleLoader__.load({
             standalone: true,
           })
         }
-        ctx.effect(() => ctx.slots.inject('plugins.item', () => ctx.slots.register({
+        try { window.__SM_SLOTS__.push('plugins.item') } catch { /* marker */ }
+        yield ctx.slots.inject('plugins.item', () => ctx.slots.register({
           name: 'plugins.item',
           id: 'subagent-manager',
           order: 50,
           label: () => t('title'),
           locale: NS,
-        }, SubagentManagerItem)), 'subagent-manager: page')
-        ctx.effect(() => ctx.slots.inject('main', () => ctx.slots.register({
+        }, SubagentManagerItem))
+        try { window.__SM_SLOTS__.push('main') } catch { /* marker */ }
+        yield ctx.slots.inject('main', () => ctx.slots.register({
           name: 'main',
           key: 'subagent-manager',
           locale: NS,
-        }, PanelPage)), 'subagent-manager: panel')
-        // Off until the composer slot contract is confirmed against this build:
-        // a guessed registration already cost one broken start, and the page and
-        // sidebar must not depend on it.
-        const DOCK_ENABLED = false
-        if (DOCK_ENABLED) try {
-          ctx.effect(() => ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
-            name: 'conversation.composer.dock',
-            id: 'subagent-mode',
-            order: 20,
-            locale: NS,
-            inject: sessionId => ({
-              props: {
-                sessionId,
-                t,
-                providers: (service.getSnapshot()?.value?.providers ?? []).map(item => ({
-                  id: item.id,
-                  model: item.model,
-                  candidates: Array.isArray(item.candidates) ? item.candidates : [],
-                })),
-              },
-            }),
-          }, ModeDock)), 'subagent-manager: mode dock')
-          dockReport.push('conversation.composer.dock: registered')
+        }, PanelPage))
+        try {
+          window.__SM_REMOTE__ = String(typeof ctx.remote.commands.execute)
+          window.__SM_DOCK__ = []
         } catch (error) {
-          dockReport.push(`conversation.composer.dock: ${String(error?.message ?? error).slice(0, 120)}`)
+          window.__SM_REMOTE__ = `threw:${String(error?.message).slice(0, 60)}`
+          window.__SM_DOCK__ = []
         }
-        ctx.effect(() => ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+        yield ctx.slots.inject('conversation.composer.dock', () => {
+        try { window.__SM_DOCK__.push('factory') } catch { /* marker */ }
+        return ctx.slots.register({
+          name: 'conversation.composer.dock',
+          id: 'subagent-mode',
+          order: 20,
+          locale: NS,
+          // A session-scoped list hands its id to `inject`, which is the only
+          // way a dock contribution learns which Session it belongs to.
+          inject: sessionId => ({
+            props: {
+              sessionId,
+              t,
+              service,
+              execute: (line) => ctx.remote.commands.execute(sessionId, line, []),
+            },
+          }),
+        }, ModeDock) })
+        try { window.__SM_DOCK__.push('injected') } catch { /* marker */ }
+        try { window.__SM_SLOTS__.push('sidebar.panellist') } catch { /* marker */ }
+        yield ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
           name: 'sidebar.panellist',
           id: 'subagent-manager',
           order: 60,
           label: () => t('panelTitle'),
           locale: NS,
-        }, PanelIcon)), 'subagent-manager: sidebar entry')
+        }, PanelIcon))
       },
     }
   },
