@@ -169,45 +169,40 @@ async function dshModels(ctx) {
 
 
 /**
- * Read the provider names the installed rows expose, without a catalogue call.
- * @param ctx - host context of this plugin.
- * @returns unique provider names a Session may route to.
+ * Providers the settings section lists, which the manager page keeps in sync
+ * with the installed rows.
+ * @param config - this plugin's settings section.
+ * @returns the stored entries, or an empty list before the first pull.
  */
-function providerNames(ctx) {
-  const names = []
+function sectionProviders(config) {
   try {
-    for (const entry of ctx.root.loader.entries()) {
-      const effective = plain(entry.fiber?.effectiveConfig)
-      const name = stringOf(effective, 'providerName')
-      if (name !== '' && name !== 'spawn' && name !== 'fork') names.push(name)
-    }
+    const value = config?.providers?.get?.()
+    return Array.isArray(value) ? value : []
   } catch {
-    // A tree without a loader exposes no providers.
+    return []
   }
-  return [...new Set(names)]
 }
 
 /**
- * Read the model one provider row currently runs with.
- * @param ctx - host context of this plugin.
+ * @param config - this plugin's settings section.
+ * @returns unique provider names a Session may route to.
+ */
+function providerNames(config) {
+  return [...new Set(sectionProviders(config).map(item => item.provider).filter(name => typeof name === 'string' && name !== '' && name !== 'spawn' && name !== 'fork'))]
+}
+
+/**
+ * @param config - this plugin's settings section.
  * @param provider - provider name to look up.
  * @returns the configured model, the first candidate, or '' when unknown.
  */
-function providerModel(ctx, provider) {
-  try {
-    for (const entry of ctx.root.loader.entries()) {
-      const effective = plain(entry.fiber?.effectiveConfig)
-      if (stringOf(effective, 'providerName') !== provider) continue
-      const model = stringOf(effective, 'model')
-      if (model !== '') return model
-      const candidates = Array.isArray(effective?.candidates) ? effective.candidates : []
-      const first = candidates.find(name => typeof name === 'string' && name !== '')
-      if (first !== undefined) return first
-    }
-  } catch {
-    // Fall through to the empty answer.
-  }
-  return ''
+function providerModel(config, provider) {
+  const item = sectionProviders(config).find(entry => entry.provider === provider)
+  if (item === undefined) return ''
+  if (typeof item.model === 'string' && item.model !== '') return item.model
+  const candidates = Array.isArray(item.candidates) ? item.candidates : []
+  const first = candidates.find(name => typeof name === 'string' && name !== '')
+  return first ?? ''
 }
 
 /**
@@ -319,7 +314,7 @@ export function apply(ctx, config) {
             const current = modes.get(sessionId)
             if (parts[0] === 'routes') {
               // The dock asks which subagents exist instead of reading settings.
-              return { kind: 'success', text: `routes=${providerNames(ctx).join(',')}` }
+              return { kind: 'success', text: `routes=${providerNames(config).join(',')}` }
             }
             if (parts.length === 0) {
               const shown = current === undefined
@@ -359,7 +354,7 @@ export function apply(ctx, config) {
             if (mode === 'single') {
               const route = parts[1]
               if (route === undefined) return { kind: 'error', text: 'single needs a route: single codex|claude-code' }
-              const model = parts[2] ?? providerModel(ctx, route)
+              const model = parts[2] ?? providerModel(config, route)
               const before = ctx.get('agentDefaultModel')?.currentSelection?.()
               const snapshot = before !== undefined && before.provider !== route
                 ? {
