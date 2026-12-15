@@ -1,0 +1,19 @@
+client.js
+  s_78b2b2a5578a94::t_be258a2bb6d928 709-720,776,782,788,812,814-816,818-820,826-831,908-909,913,978-979
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8-2612110018.113",
+  "base_commit_sha": "b97ba6c5d59a6ed93dcea778850b6e4d663c2297",
+  "prompts": {},
+  "sessions": {
+    "s_78b2b2a5578a94": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25560-1dc2-7f72-88af-ec2f2d22a9e5",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "minorp1 <minorp1@users.noreply.github.com>"
+    }
+  }
+}
