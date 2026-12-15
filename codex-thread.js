@@ -103,7 +103,8 @@ class CodexThread {
    * @param signal - abort signal for the first turn.
    * @returns the first turn's event stream.
    */
-  async * start(fullPrompt, signal) {
+  async * start(fullPrompt, signal, effort) {
+    signal?.throwIfAborted()
     const plan = this.spawnPlan
     // `-c` overrides are global arguments, so they precede the subcommand.
     const child = spawn(process.execPath, [this.entry, ...plan.args, 'app-server', '--stdio'], {
@@ -115,7 +116,8 @@ class CodexThread {
     child.on('exit', () => { this.stop() })
     child.stdin.on('error', () => { this.stop() })
     child.stderr.on('data', () => { /* stderr carries no route content */ })
-    child.stdout.on('data', (chunk) => { this.consume(chunk.toString('utf8')) })
+    child.stdout.setEncoding('utf8')
+    child.stdout.on('data', (chunk) => { this.consume(chunk) })
 
     const turn = this.beginTurn(signal)
     try {
@@ -134,7 +136,7 @@ class CodexThread {
       if (typeof id !== 'string' || id === '') throw new Error('codex thread/start returned no thread id')
       this.threadId = id
       this.ready = true
-      yield* this.submit(turn, fullPrompt)
+      yield* this.submit(turn, fullPrompt, effort)
     } catch (error) {
       this.stop(error)
       this.turn = undefined
@@ -150,10 +152,11 @@ class CodexThread {
    * @param signal - abort signal for this turn.
    * @returns this turn's event stream.
    */
-  async * next(prompt, signal) {
+  async * next(prompt, signal, effort) {
+    signal?.throwIfAborted()
     const turn = this.beginTurn(signal)
     try {
-      yield* this.submit(turn, prompt)
+      yield* this.submit(turn, prompt, effort)
     } catch (error) {
       // A failed turn can leave the thread mid-flight; rebuild it next time.
       this.stop(error)
@@ -169,11 +172,20 @@ class CodexThread {
    * @param prompt - text submitted as the user message.
    * @returns the turn's events.
    */
-  async * submit(turn, prompt) {
-    await this.request('turn/start', {
+  async * submit(turn, prompt, effort) {
+    turn.notifications = []
+    const started = await this.request('turn/start', {
       threadId: this.threadId,
       input: [{ type: 'text', text: prompt, text_elements: [] }],
+      ...(effort === undefined ? {} : { effort }),
     }, SETUP_TIMEOUT_MS)
+    if (typeof started?.turn?.id !== 'string' || started.turn.id === '') {
+      throw new Error('codex turn/start returned no turn id')
+    }
+    turn.id = started.turn.id
+    const buffered = turn.notifications
+    turn.notifications = undefined
+    for (const message of buffered) this.dispatch(message)
     while (true) {
       const event = await turn.take()
       if (event.type === 'end') break
@@ -188,7 +200,11 @@ class CodexThread {
    * @returns a fresh turn record that receives this thread's events.
    */
   beginTurn(signal) {
+    if (this.turn !== undefined) throw new Error('codex thread already has an active turn')
     const turn = {
+      signal,
+      id: undefined,
+      notifications: undefined,
       queue: [],
       wake: undefined,
       sawDelta: false,
@@ -215,8 +231,8 @@ class CodexThread {
         turn.push({ type: 'end' })
       },
     }
-    turn.timer = setTimeout(() => { turn.fail(new Error('codex turn timed out')) }, TURN_TIMEOUT_MS)
-    turn.abort = () => { turn.fail(new Error('codex turn aborted')) }
+    turn.timer = setTimeout(() => { this.stop(new Error('codex turn timed out')) }, TURN_TIMEOUT_MS)
+    turn.abort = () => { this.stop(new Error('codex turn aborted')) }
     signal?.addEventListener('abort', turn.abort, { once: true })
     this.turn = turn
     return turn
@@ -228,6 +244,7 @@ class CodexThread {
   endTurn(turn) {
     if (turn === undefined) return
     clearTimeout(turn.timer)
+    turn.signal?.removeEventListener('abort', turn.abort)
     turn.closed = true
     if (this.turn === turn) this.turn = undefined
   }
@@ -309,9 +326,14 @@ class CodexThread {
     }
     const turn = this.turn
     const params = message.params ?? {}
-    if (turn === undefined) return
+    if (turn === undefined || this.threadId === undefined || params.threadId !== this.threadId) return
+    if (turn.id === undefined) {
+      turn.notifications?.push(message)
+      return
+    }
+    const turnId = message.method === 'turn/completed' ? params.turn?.id : params.turnId
+    if (turnId !== turn.id) return
     if (message.method === 'item/agentMessage/delta') {
-      if (this.threadId !== undefined && params.threadId !== this.threadId) return
       if (typeof params.delta !== 'string' || params.delta === '') return
       turn.sawDelta = true
       turn.finalText += params.delta
@@ -344,11 +366,8 @@ class CodexThread {
       return
     }
     if (message.method === 'turn/completed') {
-      if (params.turn?.status === 'failed') {
-        const detail = params.turn?.error?.message ?? 'codex turn failed'
-        turn.fail(new Error(String(detail)))
-      }
-      turn.push({ type: 'end' })
+      if (params.turn.status === 'completed') turn.push({ type: 'end' })
+      else turn.fail(new Error(params.turn.error?.message ?? `codex turn ${params.turn.status}`))
     }
   }
 
@@ -412,14 +431,14 @@ export function createCodexPool(options) {
      * @returns assistant text events.
      */
     async * turn(request) {
-      const { key, cwd, model, prompt, signal } = request
+      const { key, cwd, model, prompt, signal, effort } = request
       const approvalMode = request.approvalMode ?? readApprovalMode()
       const shape = { cwd, model, approvalMode }
       const existing = warm(key, shape) ? threads.get(key) : undefined
       if (existing !== undefined) {
         clearTimeout(existing.idleTimer)
         try {
-          yield* existing.next(prompt, signal)
+          yield* existing.next(prompt, signal, effort)
           existing.idleTimer = setTimeout(() => { drop(key) }, idleMs)
           existing.idleTimer.unref?.()
           return
@@ -432,7 +451,7 @@ export function createCodexPool(options) {
       const thread = new CodexThread({ key, entry: request.entry ?? entry, cwd, model, approvalMode, spawn: plan })
       threads.set(key, thread)
       try {
-        yield* thread.start(prompt, signal)
+        yield* thread.start(prompt, signal, effort)
         thread.idleTimer = setTimeout(() => { drop(key) }, idleMs)
         thread.idleTimer.unref?.()
       } catch (error) {

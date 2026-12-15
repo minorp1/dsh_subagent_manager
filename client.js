@@ -16,20 +16,56 @@ window.__ModuleLoader__.load({
   factory(require) {
     // Load markers: the browser half has stayed invisible without an error, so
     // each stage records itself and one console command shows where it stops.
-    try { window.__SM_LOADED__ = '0.8.10' } catch { /* not a browser */ }
+    try { window.__SM_LOADED__ = '0.8.11' } catch { /* not a browser */ }
     const React = require('react')
     const h = React.createElement
     /** Locale namespace owned by this page. */
     const NS = 'subagentManager'
 
-    /** Routes already fetched for a Session, so opening the menu stays silent. */
-    const routeCache = new Map()
+    // Hero and composer controls can coexist for the same session.
+    const modeChanges = new EventTarget()
+    const nativeMode = { kind: 'native', route: '', model: '', effort: '', routes: [] }
 
-    /** Default chosen on the new-Session screen, applied by the next Session. */
-    let pendingDefault = ''
+    async function runModeCommand(execute, line) {
+      const reply = await execute(line)
+      const result = reply?.value?.result ?? reply?.result ?? reply
+      if (reply?.ok === false || result?.kind === 'error') {
+        throw new Error(result?.text ?? reply?.error?.message ?? 'Command failed')
+      }
+      if (typeof result?.text !== 'string') throw new Error('Missing command result')
+      return result.text
+    }
+
+    function AgentsCommandRow({ node }) {
+      const args = node.args?.trim() ?? ''
+      if (args === 'status' || /^models\s+[^\s]+$/.test(args) || node.outcome?.text?.startsWith('mode-json=')) {
+        return h('span', { hidden: true, 'data-dsh-agents-query': '' })
+      }
+      return h('div', { style: { color: 'var(--dsw-alias-label-secondary)', fontSize: 13, whiteSpace: 'pre-wrap' } },
+        `›_  agents${node.outcome?.text ? ` · ${node.outcome.text}` : ''}`)
+    }
 
     /** Which composer slots accepted the mode entry; shown on the panel. */
     const dockReport = []
+
+    /** Message id -> { provider, model }, collected from the session log by the model-tag Definition. */
+    const modelTags = new Map()
+    /** Bumped on every modelTags write, so subscribed components re-read. */
+    let modelTagVersion = 0
+    const modelTagListeners = new Set()
+    const recordModelTag = (messageId, tag) => {
+      const previous = modelTags.get(messageId)
+      if (previous !== undefined && previous.provider === tag.provider && previous.model === tag.model) return
+      modelTags.set(messageId, tag)
+      modelTagVersion += 1
+      for (const listener of modelTagListeners) listener()
+    }
+    // Module-level bound functions: an unbound subscribe crashed the dock once.
+    const subscribeModelTags = listener => {
+      modelTagListeners.add(listener)
+      return () => { modelTagListeners.delete(listener) }
+    }
+    const getModelTagVersion = () => modelTagVersion
 
     /** Chinese copy. */
     const zh = {
@@ -75,6 +111,7 @@ window.__ModuleLoader__.load({
       modeMulti: '协作',
       modeMultiHint: '主模型调度，按需把任务派给勾选的子智能体。',
       modeApply: '应用到协作',
+      modeApplySingle: '应用单路',
       modeFailed: '切换失败',
     }
 
@@ -122,6 +159,7 @@ window.__ModuleLoader__.load({
       modeMulti: 'Team',
       modeMultiHint: 'The harness model orchestrates and hands tasks to the checked subagents.',
       modeApply: 'Use for team mode',
+      modeApplySingle: 'Apply single route',
       modeFailed: 'Switching failed',
     }
 
@@ -154,8 +192,6 @@ window.__ModuleLoader__.load({
 
     /** Compact card and control styling over host theme tokens. */
     const css = {
-      heroRow: { display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', justifyContent: 'center', marginBottom: '4px' },
-      heroLabel: { fontSize: '12px', color: 'var(--dsw-alias-label-secondary)' },
       dockRoot: { position: 'relative', display: 'inline-flex' },
       dockButton: {
         display: 'inline-flex', alignItems: 'center', gap: '5px', height: '24px',
@@ -608,67 +644,6 @@ window.__ModuleLoader__.load({
 
 
 
-    /**
-     * Mode picker for the new-Session screen, where no Session exists yet: it
-     * stores the default this plugin applies to the first turn.
-     * @param props - the settings service, current default, and `t`.
-     * @returns the pill row.
-     */
-    function HeroMode(props) {
-      const { service, t } = props
-      const snapshot = React.useSyncExternalStore(service.subscribe, service.getSnapshot)
-      const routing = snapshot?.value?.routing ?? {}
-      const current = typeof routing.defaultMode === 'string' ? routing.defaultMode : ''
-      const [notice, setNotice] = React.useState('')
-      const choices = [
-        { id: 'native', label: t('modeNative') },
-        { id: 'single codex', label: `${t('modeSingle')} · Codex` },
-        { id: 'single smartwork', label: `${t('modeSingle')} · SmartWork` },
-        { id: 'multi smartwork', label: `${t('modeMulti')} · SmartWork` },
-      ]
-      const pick = async (id) => {
-        try {
-          const value = id === 'native' ? '' : id
-          pendingDefault = value
-          const accepted = await service.mutate(
-            [{ op: 'set', path: ['routing'], value: { ...routing, defaultMode: value } }],
-            snapshot?.revision,
-          )
-          setNotice(accepted === false ? t('modeFailed') : '')
-        } catch (error) {
-          setNotice(String(error?.message ?? error).slice(0, 60))
-        }
-      }
-      return h('div', { style: css.heroRow },
-        h('span', { style: css.heroLabel }, t('modeTitle')),
-        ...choices.map(choice => h('button', {
-          key: choice.id,
-          type: 'button',
-          style: current === (choice.id === 'native' ? '' : choice.id) ? css.modeChipOn : css.modeChip,
-          onClick: () => { void pick(choice.id) },
-        }, choice.label)),
-        notice === '' ? null : h('span', { style: css.heroLabel }, notice),
-      )
-    }
-
-    /**
-     * Parse the answer of `/agents` into the three-field mode record.
-     * @param text - command result text, `mode=…`.
-     * @returns `{ kind, route, model, routes }`.
-     */
-    function parseMode(text) {
-      const body = String(text ?? '').trim().replace(/^mode=/, '')
-      if (body.startsWith('single:')) {
-        const [, route, ...rest] = body.split(':')
-        return { kind: 'single', route: route ?? '', model: rest.join(':'), routes: [] }
-      }
-      if (body.startsWith('multi:')) {
-        const routes = body.slice(6).split(',').filter(Boolean)
-        return { kind: 'multi', route: '', model: '', routes }
-      }
-      return { kind: 'native', route: '', model: '', routes: [] }
-    }
-
     /** Glyph for one mode; the dock shows which mode the Session runs. */
     function ModeGlyph(props) {
       const line = { stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', fill: 'none' }
@@ -695,17 +670,11 @@ window.__ModuleLoader__.load({
      * The mode switch that sits in the composer dock: one button showing the
      * Session's agent mode, opening a menu that writes the same `/agents`
      * command the composer accepts.
-     * @param props - the bound Session id, the settings snapshot, and `t`.
+     * @param props - the bound Session id, the settings snapshot, `t`, and the
+     *   hero flag (the blank-Session slot stages single-route picks locally).
      * @returns the dock control.
      */
-    function ModeDock(props) {
-      const { sessionId } = props
-      const t = typeof props.t === 'function' ? props.t : key => key
-      // The slot hands the entry's own inject result back under `props`, so the
-      // host channel and the settings service travel there.
-      const injected = props.props ?? {}
-      const execute = typeof injected.execute === 'function' ? injected.execute : async () => ({ ok: false, text: 'no channel' })
-      const service = injected.service
+    function ModeDock({ sessionId, execute, readStatus, service, t, hero = false }) {
       let providerRows = []
       try {
         const snapshot = typeof service?.getSnapshot === 'function' ? service.getSnapshot() : undefined
@@ -726,97 +695,64 @@ window.__ModuleLoader__.load({
         }
       }
       const [routes, setRoutes] = React.useState([])
-      const [mode, setMode] = React.useState({ kind: 'native', route: '', model: '', routes: [] })
+      const [mode, setMode] = React.useState(nativeMode)
       const [open, setOpen] = React.useState(false)
       const [busy, setBusy] = React.useState(false)
       const [notice, setNotice] = React.useState('')
       const [pickedRoutes, setPickedRoutes] = React.useState([])
       const [singleRoutes, setSingleRoutes] = React.useState([])
-      const [liveModels, setLiveModels] = React.useState({})
+      // The hero menu stages a single-route pick in these locals and writes only
+      // on confirm; the composer dock keeps applying every pick immediately.
+      const [stagedRoute, setStagedRoute] = React.useState('')
+      const [stagedModel, setStagedModel] = React.useState('')
 
-      // A command result nests its payload twice: { ok, value: { result: { text } } }.
-      /** @param reply - command reply. */
-      const readText = reply => {
-        if (typeof reply === 'string') return reply
-        const text = reply?.text ?? reply?.result?.text ?? reply?.value?.result?.text
-        return typeof text === 'string' ? text : ''
-      }
+      const dockRoot = React.useRef(null)
+      React.useEffect(() => {
+        const root = dockRoot.current
+        if (!open || root === null) return
 
-      /** Re-read the mode the Host has stored for this Session. */
-      // One lookup per Session per page load: opening the menu again must not
-      // write anything into the transcript.
-      const refresh = React.useCallback(async () => {
-        if (sessionId === undefined) return
-        const cached = routeCache.get(sessionId)
-        if (cached !== undefined) { setRoutes(cached.names); setSingleRoutes(cached.single); return }
-        try {
-          const result = await execute('/agents')
-          setMode(parseMode(readText(result)))
-          const listed = await execute('/agents routes')
-          const text = readText(listed)
-          try { window.__SM_ROUTES__ = text } catch { /* marker */ }
-          if (text.startsWith('routes=')) {
-            const names = text.slice(7).split(',').filter(Boolean)
-            const routable = await execute('/agents singleRoutes')
-            const singleText = readText(routable)
-            const single = singleText.startsWith('singleRoutes=')
-              ? singleText.slice(13).split(',').filter(Boolean)
-              : names
-            routeCache.set(sessionId, { names, single })
-            setRoutes(names)
-            setSingleRoutes(single)
-          }
-        } catch {
-          // Leave the last known state; the menu still opens.
+        const document = root.ownerDocument
+        const dismissOutside = (event) => {
+          if (!event.composedPath().includes(root)) setOpen(false)
         }
-      }, [sessionId, execute])
+        document.addEventListener('click', dismissOutside, true)
+        return () => document.removeEventListener('click', dismissOutside, true)
+      }, [open])
 
-      const multiKey = (mode.routes ?? []).join(',')
+      const refreshVersion = React.useRef(0)
+      const refresh = React.useCallback(async () => {
+        const version = ++refreshVersion.current
+        try {
+          const value = await readStatus()
+          if (version !== refreshVersion.current) return
+          setNotice('')
+          setMode(value.mode)
+          setRoutes(value.routes)
+          setSingleRoutes(value.singleRoutes)
+        } catch (error) {
+          if (version === refreshVersion.current) setNotice(String(error?.message ?? error))
+        }
+      }, [readStatus])
+
+      const multiKey = mode.routes.join(',')
       React.useEffect(() => { setPickedRoutes(multiKey === '' ? [] : multiKey.split(',')) }, [multiKey])
-
-      const applied = React.useRef(false)
-      React.useEffect(() => { void refresh() }, [refresh])
-      // Pull each single route's live model catalogue, so the picker only offers
-      // models that agent actually runs — never the harness LLM list.
       React.useEffect(() => {
-        if (singleRoutes.length === 0) return
-        let cancelled = false
-        void (async () => {
-          const modelMap = {}
-          for (const route of singleRoutes) {
-            try {
-              const reply = await execute(`/agents models ${route}`)
-              const text = readText(reply)
-              if (text.startsWith('models=')) modelMap[route] = text.slice(7).split(',').filter(Boolean)
-            } catch {
-              // Keep empty; the picker falls back to the configured candidates.
-            }
-          }
-          if (!cancelled) setLiveModels(modelMap)
-        })()
-        return () => { cancelled = true }
-      }, [singleRoutes.join(','), execute])
-      // A new Session inherits the default the hero picker stored, once. With no
-      // pending choice nothing is sent, so the transcript stays quiet.
-      React.useEffect(() => {
-        if (applied.current || sessionId === undefined || pendingDefault === '') return
-        applied.current = true
-        void execute('/agents default')
-      }, [sessionId, execute])
+        const update = (event) => { if (event.detail === sessionId) void refresh() }
+        void refresh()
+        modeChanges.addEventListener('change', update)
+        return () => {
+          modeChanges.removeEventListener('change', update)
+          refreshVersion.current += 1
+        }
+      }, [sessionId, refresh])
 
-      /** @param line - command line to run. */
       const run = async (line) => {
-        if (sessionId === undefined || busy) return
+        if (busy) return
         setBusy(true)
         setNotice('')
         try {
-          const result = await execute(line)
-          const text = readText(result)
-          if (result?.ok === false) {
-            setNotice(text === '' ? t('modeFailed') : text)
-            return
-          }
-          if (text !== '') setMode(parseMode(text))
+          await runModeCommand(execute, line)
+          modeChanges.dispatchEvent(new CustomEvent('change', { detail: sessionId }))
           setOpen(false)
         } catch (error) {
           setNotice(String(error?.message ?? error))
@@ -825,32 +761,81 @@ window.__ModuleLoader__.load({
         }
       }
 
+      // Seed the staged route from the active mode when the hero menu opens.
+      // This is all local: opening the menu never runs a mode command.
+      const toggleOpen = () => {
+        if (!open) void refresh()
+        if (hero && !open) {
+          const currentRoute = mode.kind === 'single' ? mode.route : ''
+          const entry = routeModels[currentRoute]
+          setStagedRoute(currentRoute)
+          setStagedModel(currentRoute === ''
+            ? ''
+            : mode.model !== ''
+              ? mode.model
+              : (entry?.model || entry?.candidates[0] || ''))
+        }
+        setOpen(value => !value)
+      }
+
+      const stageSingle = (route) => {
+        if (busy || stagedRoute === route) return
+        const entry = routeModels[route]
+        const currentRoute = mode.kind === 'single' && mode.route === route
+        setStagedRoute(route)
+        setStagedModel(currentRoute && mode.model !== ''
+          ? mode.model
+          : (entry?.model || entry?.candidates[0] || ''))
+      }
+
+      // One `/agents single` write on confirm. A route without configured
+      // candidates sends no model, letting the backend apply its default; the
+      // current effort rides along only when the same route is already active.
+      const applySingle = () => {
+        if (stagedRoute === '' || busy) return
+        const reuseEffort = mode.kind === 'single' && mode.route === stagedRoute && mode.effort !== ''
+        const model = stagedModel !== '' ? stagedModel : (reuseEffort ? mode.model : '')
+        const line = [`/agents`, 'single', stagedRoute]
+        if (model !== '') {
+          line.push(model)
+          if (reuseEffort) line.push(mode.effort)
+        }
+        void run(line.join(' '))
+      }
+
       const label = mode.kind === 'single'
         ? `${t('modeSingle')} · ${mode.route}${mode.model === '' ? '' : ` ${mode.model}`}`
         : mode.kind === 'multi'
           ? `${t('modeMulti')} · ${mode.routes.join(', ')}`
           : t('modeNative')
 
-      // In single mode, switch the agent's model from its own live catalogue.
+      // The hero edits a draft. The composer applies changes to its active route.
       const singleModelControl = (() => {
-        if (mode.kind !== 'single') return null
-        const entry = routeModels[mode.route]
-        const live = Array.isArray(liveModels[mode.route]) ? liveModels[mode.route] : []
-        const candidates = live.length > 0 ? live : (Array.isArray(entry?.candidates) ? entry.candidates : [])
-        if (candidates.length === 0) return null
-        const current = mode.model !== '' ? mode.model : (entry?.model ?? candidates[0])
-        const options = candidates.includes(current) ? candidates : [current, ...candidates]
+        const route = hero ? stagedRoute : mode.kind === 'single' ? mode.route : ''
+        if (route === '') return null
+        const entry = routeModels[route]
+        const candidates = entry?.candidates ?? []
+        if (!hero && candidates.length === 0) return null
+        const current = (hero ? stagedModel : mode.model) || entry?.model || candidates[0] || ''
+        const options = current === '' || candidates.includes(current) ? candidates : [current, ...candidates]
         return h('label', { style: { ...css.field, marginTop: '2px' } },
           h('span', { style: css.label }, t('model')),
           h('select', {
-            style: css.control, value: current,
-            onChange: (event) => { void run(`/agents single ${mode.route} ${event.target.value}`) },
+            style: css.control,
+            value: current,
+            disabled: busy,
+            onChange: (event) => {
+              const model = event.target.value
+              if (hero) setStagedModel(model)
+              else void run(`/agents single ${route} ${model}${mode.effort === '' ? '' : ` ${mode.effort}`}`)
+            },
           },
-          options.map(model => h('option', { key: model, value: model }, model)),
+            options.length === 0
+              ? h('option', { value: '' }, t('modelPlaceholder'))
+              : options.map(model => h('option', { key: model, value: model }, model)),
           ),
         )
       })()
-
 
       const rows = [
         h('button', {
@@ -864,20 +849,30 @@ window.__ModuleLoader__.load({
             h('span', { style: css.modeRowHint }, t('modeNativeHint')),
           ),
         ),
-        h('div', { key: 'single', style: mode.kind === 'single' ? css.modeGroupActive : css.modeGroup },
+        h('div', { key: 'single', style: (hero ? stagedRoute !== '' : mode.kind === 'single') ? css.modeGroupActive : css.modeGroup },
           h('div', { style: css.modeGroupHead }, h(ModeGlyph, { kind: 'single' }), h('span', null, t('modeSingle'))),
           h('p', { style: css.modeGroupHint }, t('modeSingleHint')),
           h('div', { style: css.modeChips },
-            (singleRoutes.length > 0 ? singleRoutes : routes).map(route => h('button', {
+            singleRoutes.map(route => h('button', {
               key: route, type: 'button', disabled: busy,
-              style: mode.kind === 'single' && mode.route === route ? css.modeChipOn : css.modeChip,
-              onClick: () => { void run(`/agents single ${route}`) },
+              style: (hero ? stagedRoute === route : mode.kind === 'single' && mode.route === route)
+                ? css.modeChipOn
+                : css.modeChip,
+              'aria-pressed': hero ? stagedRoute === route : undefined,
+              onClick: () => { hero ? stageSingle(route) : void run(`/agents single ${route}`) },
             }, route)),
           ),
           singleModelControl,
-          mode.kind === 'single'
-            ? h('p', { style: css.modeNote }, `${t('modeSingleNow')}：${mode.route} ${mode.model}`.trim())
-            : null,
+          hero
+            ? h('button', {
+              type: 'button',
+              disabled: busy || stagedRoute === '',
+              style: { ...css.modeApply, opacity: stagedRoute === '' ? 0.5 : 1 },
+              onClick: applySingle,
+            }, t('modeApplySingle'))
+            : mode.kind === 'single'
+              ? h('p', { style: css.modeNote }, `${t('modeSingleNow')}：${mode.route} ${mode.model}`.trim())
+              : null,
         ),
         h('div', { key: 'multi', style: mode.kind === 'multi' ? css.modeGroupActive : css.modeGroup },
           h('div', { style: css.modeGroupHead }, h(ModeGlyph, { kind: 'multi' }), h('span', null, t('modeMulti'))),
@@ -900,9 +895,24 @@ window.__ModuleLoader__.load({
         ),
       ]
 
-      return h('div', { style: css.dockRoot },
+      // The composer dock opens upward above the composer; the hero sits at the
+      // top of the page, so its menu opens below and stays inside the viewport.
+      const menuStyle = hero
+        ? {
+          ...css.dockMenu,
+          bottom: 'auto',
+          top: 'calc(100% + 6px)',
+          left: '50%',
+          transform: 'translateX(-50%)',
+          width: 'min(288px, calc(100vw - 24px))',
+          maxHeight: 'min(360px, 45vh)',
+          overflowY: 'auto',
+        }
+        : css.dockMenu
+
+      return h('div', { ref: dockRoot, style: css.dockRoot },
         open
-          ? h('div', { style: css.dockMenu, role: 'dialog', 'aria-label': t('modeTitle') },
+          ? h('div', { style: menuStyle, role: 'dialog', 'aria-label': t('modeTitle') },
             h('div', { style: css.dockMenuHead }, t('modeTitle')),
             notice === '' ? null : h('p', { style: css.dockNotice }, notice),
             rows,
@@ -913,7 +923,7 @@ window.__ModuleLoader__.load({
           style: css.dockButton,
           'aria-haspopup': 'dialog',
           'aria-expanded': open,
-          onClick: () => { setOpen(value => !value); if (!open) void refresh() },
+          onClick: toggleOpen,
         },
           h(ModeGlyph, { kind: mode.kind }),
           h('span', null, label),
@@ -922,16 +932,83 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /** Styling of the model tag beside the message action row. */
+    const modelTagCss = {
+      tag: {
+        display: 'inline-flex', alignItems: 'center', height: '16px', margin: '0 2px',
+        padding: '0 7px', borderRadius: '999px', fontSize: '10px', lineHeight: '16px',
+        maxWidth: '220px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+        color: 'var(--dsw-alias-label-tertiary)', background: 'var(--dsw-alias-bg-layer-2)',
+        border: '1px solid var(--dsw-alias-border-l2)', userSelect: 'none',
+      },
+    }
+
+    /**
+     * One assistant message's model tag, rendered inside the action row the
+     * host draws under the reply (copy, branch, time). The model identity is
+     * collected from the durable `assistant/message` source by the model-tag
+     * Definition registered in apply; messages without one render nothing.
+     * @param props - runtime props with `messageId`, plus `t`.
+     * @returns the tag, or null.
+     */
+    function ModelTagAction(props) {
+      const messageId = props.messageId
+      React.useSyncExternalStore(subscribeModelTags, getModelTagVersion)
+      if (typeof messageId !== 'string' || messageId === '') return null
+      const tag = modelTags.get(messageId)
+      if (tag === undefined) return null
+      const label = tag.model !== '' ? tag.model : tag.provider
+      if (label === '') return null
+      const title = `${tag.provider}/${tag.model}`
+      return h('span', { style: modelTagCss.tag, title, 'data-model-tag': title }, label)
+    }
+
     return {
-      inject: ['slots', 'locale', 'configForms', 'remote', 'remote.commands'],
+      inject: ['slots', 'locale', 'configForms', 'remote', 'remote.commands', 'connection', 'uiConversation'],
       async *apply(ctx) {
         try {
-          window.__SM_APPLIED__ = '0.8.10'
+          window.__SM_APPLIED__ = '0.8.11'
           window.__SM_SLOTS__ = []
         } catch { /* not a browser */ }
         const t = ctx.locale.bind(NS)
         const service = ctx.configForms.get('subagent-manager')
+        // The dock already refreshes after its own commands; this catches the
+        // same `/agents` mode commands when the user types them in the composer.
+        ctx.on('command/executed', (sessionId, name, result) => {
+          if (name !== 'agents' || result?.kind !== 'success' || typeof result.text !== 'string') return
+          if (result.text !== 'mode=native' && !result.text.startsWith('mode=single:') && !result.text.startsWith('mode=multi:')) return
+          modeChanges.dispatchEvent(new CustomEvent('change', { detail: sessionId }))
+        })
         ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'subagent-manager: dictionaries')
+        // Collect which provider/model produced each assistant message, straight
+        // from the durable session log: `assistant/message` embeds the message
+        // whose `source` is `{ kind: 'model', provider, model }`. This mirrors
+        // ui-schedule's turn Definition; no host change involved.
+        const modelTagDefinition = {
+          kind: 'subagent-model-tag',
+          match: (event) => {
+            if (event.type === 'turn/start') return { id: String(event.data.turn), role: 'start' }
+            if (event.type === 'assistant/message') return { id: String(event.data.turn), role: 'update' }
+            return null
+          },
+          start: (_context, match) => {
+            if (match.event.type !== 'turn/start') throw new Error('subagent-model-tag start requires turn/start')
+            return { turn: match.event.data.turn }
+          },
+          update: (context, match) => {
+            if (match.event.type !== 'assistant/message') return context.state
+            const message = match.event.data.message
+            const source = message?.source
+            const messageId = message?.id
+            if (typeof messageId === 'string' && messageId !== ''
+              && source !== undefined && source !== null
+              && typeof source.provider === 'string' && typeof source.model === 'string') {
+              recordModelTag(messageId, { provider: source.provider, model: source.model })
+            }
+            return context.state
+          },
+        }
+        ctx.uiConversation.events.register(modelTagDefinition)
         // The Plugins page hands its own form down; the standalone panel reads the
         // same namespace from the settings service.
         const subscribe = listener => service.subscribe(listener)
@@ -965,33 +1042,58 @@ window.__ModuleLoader__.load({
           window.__SM_REMOTE__ = `threw:${String(error?.message).slice(0, 60)}`
           window.__SM_DOCK__ = []
         }
-        yield ctx.slots.inject('conversation.composer.dock', () => {
-        try { window.__SM_DOCK__.push('factory') } catch { /* marker */ }
-        return ctx.slots.register({
+        ctx.effect(() => {
+          const style = document.createElement('style')
+          style.textContent = '[data-chat-node-key]:has([data-dsh-agents-query]) { display: none; }'
+          document.head.append(style)
+          return () => style.remove()
+        }, 'subagent-manager: hide old mode queries')
+        yield ctx.slots.inject('conversation.chat.commandview', () => ctx.slots.register({
+          name: 'conversation.chat.commandview', key: 'agents',
+        }, AgentsCommandRow))
+        const sessionControl = sessionId => {
+          const execute = line => ctx.remote.commands.execute(sessionId, line, [])
+          return { props: {
+            sessionId, t, service, execute,
+            readStatus: async () => {
+              try {
+                const reply = await ctx.connection.rpc.call('/api', 'subagentModeQuery/status', { args: { agentId: sessionId } })
+                if (reply.ok) return reply.value
+              } catch {
+                // The command transport can activate a blank session on hosts
+                // where the read-only lookup requires an already live agent.
+              }
+              const result = await runModeCommand(execute, '/agents status')
+              if (!result.startsWith('mode-json=')) throw new Error('Missing session mode')
+              return JSON.parse(result.slice('mode-json='.length))
+            },
+          } }
+        }
+        const mountForSession = (Component, extra = {}) => ({ props }) => props?.sessionId === undefined
+          ? null : h(Component, { ...props, ...extra, key: props.sessionId })
+        yield ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
           name: 'conversation.composer.dock',
           id: 'subagent-mode',
           order: 20,
           locale: NS,
-          // A session-scoped list hands its id to `inject`, which is the only
-          // way a dock contribution learns which Session it belongs to.
-          inject: sessionId => ({
-            props: {
-              sessionId,
-              t,
-              service,
-              execute: (line) => ctx.remote.commands.execute(sessionId, line, []),
-            },
-          }),
-        }, ModeDock) })
+          inject: sessionControl,
+        }, mountForSession(ModeDock)))
         try { window.__SM_SLOTS__.push('conversation.hero.options') } catch { /* marker */ }
         yield ctx.slots.inject('conversation.hero.options', () => ctx.slots.register({
           name: 'conversation.hero.options',
           id: 'subagent-default-mode',
           order: 30,
           locale: NS,
-          inject: () => ({ props: { service, t } }),
-        }, HeroMode))
+          inject: sessionControl,
+        }, mountForSession(ModeDock, { hero: true })))
         try { window.__SM_DOCK__.push('injected') } catch { /* marker */ }
+        try { window.__SM_SLOTS__.push('assistant-actions') } catch { /* marker */ }
+        yield ctx.slots.inject('conversation.chat.assistant-actions', () => ctx.slots.register({
+          name: 'conversation.chat.assistant-actions',
+          id: 'subagent-model-tag',
+          order: 30,
+          locale: NS,
+        }, ModelTagAction))
         try { window.__SM_SLOTS__.push('sidebar.panellist') } catch { /* marker */ }
         yield ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
           name: 'sidebar.panellist',

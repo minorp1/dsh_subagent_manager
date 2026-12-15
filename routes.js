@@ -67,6 +67,7 @@ export function createCodexRoute(options) {
     name: model,
     context: { contextWindow: CONTEXT_WINDOW },
     inputModalities: ['text'],
+    reasoning: { efforts: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh'].map(id => ({ id, name: id })) },
   })
 
   const adapter = {
@@ -109,6 +110,7 @@ export function createCodexRoute(options) {
   })
   ctx.effect(() => () => { pool.dispose() }, 'subagent-manager: codex threads')
   let ephemeralCount = 0
+  const active = new Set()
 
   /**
    * Stream one agent turn as harness chunks.
@@ -116,39 +118,43 @@ export function createCodexRoute(options) {
    * @returns chunk stream; text arrives as the agent produces it.
    */
   async function* stream(request) {
-    const { approvalMode } = settings()
-    await refreshGateway()
-    let entryPath
-    try {
-      entryPath = entry()
-    } catch (error) {
-      throw new Error(`codex route is unavailable: ${String(error?.message ?? error)}`)
-    }
-    const turns = renderTurns(request.messages)
-    if (turns.length === 0) throw new Error('codex route received no user text to answer')
-    const cwd = workingDirectory(request.sessionId)
-    const model = typeof request.model === 'string' ? request.model : ''
+    request.signal?.throwIfAborted()
     const sessionId = request.sessionId
     const durable = typeof sessionId === 'string' && sessionId !== ''
     const key = durable ? sessionId : `ephemeral:${ephemeralCount++}`
-    // A warm thread only needs what it has not been told yet; anything else
-    // re-seeds it from the whole transcript.
-    const delta = durable && pool.warm(key, { cwd, model, approvalMode }) ? tracker.delta(key, turns) : undefined
-    if (durable && delta === undefined) {
-      pool.drop(key)
-      tracker.forget(key)
-    }
-    const prompt = delta ?? renderPrompt(request.messages)
+    if (active.has(key)) throw new Error('Codex already has a running turn for this session')
+    active.add(key)
     let open = false
     let text = ''
+    let completed = false
     try {
+      const { approvalMode, reasoningEffort } = settings()
+      const effort = request.reasoningEffort || reasoningEffort || undefined
+      await refreshGateway()
+      request.signal?.throwIfAborted()
+      let entryPath
+      try {
+        entryPath = entry()
+      } catch (error) {
+        throw new Error(`codex route is unavailable: ${String(error?.message ?? error)}`)
+      }
+      const turns = renderTurns(request.messages)
+      if (turns.length === 0) throw new Error('codex route received no user text to answer')
+      const cwd = workingDirectory(sessionId)
+      const model = typeof request.model === 'string' ? request.model : ''
+      const delta = durable && pool.warm(key, { cwd, model, approvalMode }) ? tracker.delta(key, turns) : undefined
+      if (durable && delta === undefined) {
+        pool.drop(key)
+        tracker.forget(key)
+      }
       for await (const event of pool.turn({
         key,
         entry: entryPath,
         cwd,
         model,
         approvalMode,
-        prompt,
+        effort,
+        prompt: delta ?? renderPrompt(request.messages),
         signal: request.signal,
       })) {
         if (event.type !== 'text') continue
@@ -160,8 +166,13 @@ export function createCodexRoute(options) {
         yield { type: 'text-delta', index: 0, text: event.text }
       }
       if (durable) tracker.commit(key, turns)
+      completed = true
     } finally {
-      if (!durable) pool.drop(key)
+      if (!durable || !completed) {
+        pool.drop(key)
+        tracker.forget(key)
+      }
+      active.delete(key)
     }
     if (!open) yield { type: 'block-start', index: 0, blockType: 'text' }
     yield { type: 'block-end', index: 0, block: { type: 'text', text } }

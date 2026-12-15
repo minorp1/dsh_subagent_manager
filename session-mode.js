@@ -82,6 +82,8 @@ export async function openSessionModes(ctx) {
         mode: z.enum(['native', 'single', 'multi']),
         routes: z.array(z.string()),
         model: z.string(),
+        // Reasoning effort the single route runs with; empty = route default.
+        reasoningEffort: z.string().optional(),
         // Snapshot taken before a single route took over, so native mode can
         // hand the Session back the model it had instead of the route.
         previousProvider: z.string().optional(),

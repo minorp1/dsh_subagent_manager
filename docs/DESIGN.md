@@ -229,10 +229,10 @@ Claude Code 走同一骨架，差异在第 5 步的「提交方式」：不 spaw
 
 ### 8.5 会话模式切换（`/agents` 命令）
 
-命令注册在 `commands` 上，形如 `/agents [native|single <route> [model]|multi <routes>|routes|singleRoutes|default]`。
+命令注册在 `commands` 上，形如 `/agents [native|single <route> [model] [effort]|multi <routes>|routes|singleRoutes|default]`。
 
 - **native**：先用 `sessionController.selectModel` 还原接管前快照（`previousProvider/Model/ReasoningEffort`），**成功后才**写 `native` 记录，避免「还原失败却谎报 native」。
-- **single <route> [model]**：先校验 route 在 LLM 缝上确实可路由（`routableProviders`），再按「防污染」规则快照单路之前的模型、`selectModel(route, model)`，**切换成功后才**写记录。单路是「先切模型、再记账」。
+- **single <route> [model] [effort]**：先校验 route 在 LLM 缝上确实可路由（`routableProviders`），再按「防污染」规则快照单路之前的模型、`selectModel(route, model, reasoningEffort?)`，**切换成功后才**写记录。effort 空 = 回退到该 agent 的 `reasoningEffort` 默认（§8.4）。单路是「先切模型、再记账」。
 - **multi <routes>**：只写记录（不切模型），由主模型通过子智能体工具委派。
 - **routes / singleRoutes / default**：给 browser dock 与新会话 pill 查询用；`singleRoutes` 只返回「既是子智能体又是模型路由」的名字。
 
@@ -240,7 +240,7 @@ Claude Code 走同一骨架，差异在第 5 步的「提交方式」：不 spaw
 
 > **快照防污染（重要）**：`sessionController.selectModel` 会在**后台把全局默认模型 `agentDefaultModel` 也写成所选路由**（DSH 内建行为，不是本 bundle 做的）。所以单路的「之前」快照**不读 `agentDefaultModel`**：会话已处于 single 时沿用既有 `previousProvider`（single A → single B 直接切换不丢原始还原点）；否则读**会话级** `agent.model.current()`（避免别的会话的单路切换污染本会话的还原点）。修复前，`single codex` → `single claude-code` 会把 codex 记成「之前」，导致 `/agents native` 还原回 codex 而非主模型。
 
-> 目标形态（§2.2）：`single` 子命令将接受思考强度参数（`single <route> [model] [effort]`）；协作模式将取代 `multi` 的角色化编排（§2.3）。
+> 目标形态（§2.2）：协作模式将取代 `multi` 的角色化编排（§2.3）。
 
 ### 8.6 网关探测（Codex gateway）
 
@@ -338,7 +338,8 @@ Claude Code 走同一骨架，差异在第 5 步的「提交方式」：不 spaw
 - [x] 单路 Tab 的默认模型/审批/思考强度按 agent 配置（`singleModel` / `routeApprovalMode` / `reasoningEffort`）；进入单路后可在模型选择器按会话切换模型（§8.4）。思考强度接到 agent 执行仍待办。
 - [ ] 单路扩展到 SmartWork（及其它可路由 agent）：各自实现「原生格式映射 + 会话续传 + 模型/effort 目录」适配（§2.2 #4）。
 - [x] Claude 思考强度接通 SDK `effort`（`low / medium / high / xhigh / max`）。
-- [ ] 思考强度走目录模式：查询各 agent 可选 effort 档位并在 UI 列出；`/agents single` 增参、会话记录透传；Codex 接通（§2.2 #3）。
+- [x] 会话级切 effort：`/agents single <route> <model> <effort>` + mode 记录 `reasoningEffort` + route 读 `request.reasoningEffort`（Claude 生效）。
+- [ ] 思考强度走目录模式：查询各 agent 可选 effort 档位并在 UI 列出（Claude `supportedEffortLevels` / Codex `model/list`）；Codex 接通 `thread/start`（§2.2 #3）。
 
 ### 协作模式
 

@@ -20,7 +20,7 @@ import { claudeModels } from './claude-catalog.js'
 import { codexModels } from './codex-catalog.js'
 import { createClaudeRoute } from './claude-route.js'
 import { PROVIDER as ROUTE_PROVIDER, createCodexRoute } from './routes.js'
-import { openSessionModes } from './session-mode.js'
+import { importFromInstall, openSessionModes } from './session-mode.js'
 
 /** Settings namespace of this page: the profile entry id of this row. */
 const NS = 'subagent-manager'
@@ -262,7 +262,7 @@ async function discover(ctx) {
   const toolNames = new Map()
   let entries
   try {
-    entries = [...ctx.root.loader.entries()]
+    entries = [...ctx.get('configEditor').entries()]
   } catch {
     return found
   }
@@ -317,6 +317,58 @@ async function discover(ctx) {
   return found
 }
 
+/** Register a read-only, session-scoped Gateway method for the mode controls. */
+async function registerModeStatus(ctx, status) {
+  if (ctx.get('typert') === undefined) return
+  const [{ TypertRemoteService }, { z: schema }] = await Promise.all([
+    importFromInstall('@deepseek-ai/dsh-typert-protocol'),
+    importFromInstall('zod'),
+  ])
+  const namespace = 'subagentModeQuery'
+  const agentId = {
+    mode: 'strict',
+    typeSymbol: '@deepseek-ai/dsh-session/types#SessionId',
+    create: () => schema.string(),
+  }
+  const strings = schema.array(schema.string())
+  ctx.inject(['typert'], (child) => {
+    child.plugin(class ModeQuery extends TypertRemoteService {
+      constructor(context) { super(context, namespace) }
+      status(agent) { return status(agent) }
+    })
+    child.typert.register({
+      package: '@local/dsh-subagent-manager-mode-query',
+      face: 'host',
+      schemas: [],
+      model: { services: [], events: [], objects: [] },
+      invocations: [{
+        id: '@local/dsh-subagent-manager-mode-query#subagentModeQuery/status',
+        service: namespace,
+        namespace,
+        method: 'status',
+        invocation: { kind: 'direct' },
+        scope: { context: 'agent', wire: 'agentId' },
+        parameters: [{ name: 'agent', wire: 'agentId', source: 'lookup', lookup: 'agent', codec: agentId }],
+        result: {
+          mode: 'strict',
+          typeSymbol: '@local/dsh-subagent-manager-mode-query#Status',
+          create: () => schema.object({
+            mode: schema.object({
+              kind: schema.enum(['native', 'single', 'multi']),
+              route: schema.string(),
+              model: schema.string(),
+              effort: schema.string(),
+              routes: strings,
+            }),
+            routes: strings,
+            singleRoutes: strings,
+          }),
+        },
+      }],
+    })
+  })
+}
+
 /**
  * Mirror the profile rows for the installed subagent providers.
  * @param ctx - host context of this plugin.
@@ -341,7 +393,7 @@ export function apply(ctx, config) {
      */
     const readRoute = (provider) => () => {
       const item = sectionProviders(config).find(entry => entry.provider === provider)
-      const fallbackApproval = provider === 'codex' ? 'never' : 'bypassPermissions'
+      const fallbackApproval = provider === 'codex' ? 'never' : 'dontAsk'
       return {
         approvalMode: item !== undefined && typeof item.routeApprovalMode === 'string' && item.routeApprovalMode !== ''
           ? item.routeApprovalMode
@@ -368,213 +420,205 @@ export function apply(ctx, config) {
   }
 
   // Per-Session mode records: native, one route, or a chosen set of routes.
-  trace(`apply: storageDomain=${ctx.get('storageDomain') !== undefined} commands=${ctx.get('commands') !== undefined} loaderCommands=${ctx.root?.loader !== undefined}`)
-  if (ctx.get('storageDomain') !== undefined) {
-    void openSessionModes(ctx).then((modes) => {
+  ctx.inject(['storageDomain'], (storageCtx) => {
+    void openSessionModes(storageCtx).then((modes) => {
       ctx.effect(() => () => { void modes.close() }, 'subagent-manager: session modes')
-      /**
-       * Providers the LLM seam actually serves right now.
-       *
-       * Single mode assigns the Session's model to a route, so a name the seam
-       * does not serve (a subagent provider such as SmartWork) can never take
-       * the turn: `sessionController.selectModel` rejects it with
-       * "Select an available model before sending a message."
-       *
-       * @returns the routable provider ids; empty when the seam is unavailable.
-       */
-      const routableProviders = () => {
+      const routableProviders = () => new Set((ctx.get('llm')?.listProviders() ?? []).map(item => item.id))
+      const sessionKey = agent => agent.session?.id ?? agent.id
+      const sharedSelection = () => ctx.get('agentDefaultModel')?.currentSelection()
+      const pending = new Map()
+
+      // Serialize mode changes for the same session. Other sessions never enter
+      // this queue and never share a model-selection write.
+      const forSession = async (sessionId, change) => {
+        const before = pending.get(sessionId)
+        const operation = (before ?? Promise.resolve()).then(change)
+        const settled = operation.catch(() => {})
+        pending.set(sessionId, settled)
         try {
-          const providers = ctx.get('llm')?.listProviders?.() ?? []
-          return providers.map(item => item?.id).filter(id => typeof id === 'string' && id !== '')
-        } catch {
-          return []
+          return await operation
+        } finally {
+          if (pending.get(sessionId) === settled) pending.delete(sessionId)
         }
       }
 
-      // `sessionController.selectModel` records this Session's selection AND
-      // saves the same provider/model as the deployment default in the
-      // background. A Session with no recorded selection then reads that
-      // default, so switching one Session to single would otherwise leak the
-      // route into every other Session. Snapshot the default around each switch
-      // and write it back, so only this Session's selection changes.
-      const readDefault = () => {
-        try { return ctx.get('agentDefaultModel')?.currentSelection?.() } catch { return undefined }
+      const delegationTools = () => {
+        const tools = new Map()
+        for (const entry of ctx.get('configEditor').entries()) {
+          const effective = plain(entry.fiber?.effectiveConfig)
+          if (effective === undefined) continue
+          const provider = stringOf(effective, 'provider')
+          const name = stringOf(effective, 'toolName')
+          if (provider !== '' && name !== '') tools.set(name, provider)
+        }
+        return tools
       }
-      const restoreDefault = async (selection) => {
-        if (selection === undefined) return
-        const service = ctx.get('agentDefaultModel')
-        if (service?.saveSelection === undefined) return
-        try { await service.saveSelection(selection) } catch { /* best-effort: the Session's own choice is already recorded */ }
+
+      const availableDelegates = agent => {
+        const tools = ctx.get('tools')
+        return new Set([...delegationTools()]
+          .filter(([name]) => tools?.get(name, agent) !== undefined)
+          .map(([, provider]) => provider))
       }
+
+      ctx.inject(['tools'], (child) => {
+        child.effect(() => child.tools.guard(({ agent, name }) => {
+          if (agent === undefined) return
+          const current = modes.get(sessionKey(agent))
+          if (current?.mode !== 'multi') return
+          const provider = delegationTools().get(name)
+          if (provider !== undefined && !current.routes.includes(provider)) {
+            return `Subagent "${provider}" is disabled for this session's collaboration mode.`
+          }
+        }), 'subagent-manager: session delegation guard')
+      })
+
+      const sameSelection = (a, b) => a?.provider === b?.provider
+        && a?.model === b?.model && a?.reasoningEffort === b?.reasoningEffort
+      const setMode = async (agent, sessionId, next, selected, expected) => {
+        if (selected === undefined) {
+          await modes.put(sessionId, next)
+          return
+        }
+        const llm = ctx.get('llm')
+        if (llm === undefined || typeof agent.model?.select !== 'function') {
+          throw new Error('Session-local model selection is unavailable')
+        }
+        const prior = expected ?? sharedSelection()
+        if (prior === undefined) throw new Error('Choose a model for this session first')
+        await llm.resolveCallConfig(selected)
+        if (!sameSelection(expected, agent.model.current())) {
+          throw new Error('The session model changed while the route was being checked. Try again.')
+        }
+        // AgentModel.select appends only to this Session. The controller's
+        // selectModel additionally changes the deployment default.
+        agent.model.select(selected)
+        try {
+          await modes.put(sessionId, next)
+        } catch (error) {
+          if (sameSelection(selected, agent.model.current())) agent.model.select(prior)
+          throw error
+        }
+      }
+
+      const modeState = (current, actual) => {
+        const activeSingle = current?.mode === 'single' && actual !== undefined && current.routes[0] === actual.provider
+        const requiresPrimary = current?.mode === 'multi'
+          && (actual === undefined || providerNames(config).includes(actual.provider))
+        return activeSingle
+          ? { kind: 'single', route: actual.provider, model: actual.model, effort: actual.reasoningEffort ?? '', routes: [] }
+          : current?.mode === 'multi' && !requiresPrimary
+            ? { kind: 'multi', route: '', model: '', effort: '', routes: current.routes }
+            : { kind: 'native', route: '', model: '', effort: '', routes: [] }
+      }
+
+      const readStatus = (agent, current, actual) => {
+        const routable = routableProviders()
+        return {
+          mode: modeState(current, actual),
+          routes: [...availableDelegates(agent)],
+          singleRoutes: providerNames(config).filter(name => routable.has(name)),
+        }
+      }
+
+      // Read the same scoped state through the Gateway without creating a slash-command lifecycle.
+      void registerModeStatus(ctx, agent => {
+        const id = sessionKey(agent)
+        return forSession(id, () => readStatus(agent, modes.get(id), agent.model?.current()))
+      }).catch(error => ctx.logger?.warn?.(`subagent-manager: mode query unavailable: ${String(error)}`))
 
       ctx.inject(['commands'], (child) => {
         child.effect(() => child.commands.register({
           name: 'agents',
-          description: 'Show or set this Session agent mode: native, single <route> [model], multi <route,route>',
-          input: { hint: 'native | single codex gpt-6-astra | multi codex,claude' },
+          description: 'Show or set this Session agent mode: native, single <route> [model] [effort], multi <route,route>',
+          input: { hint: 'native | single codex gpt-6-astra high | multi codex,claude-code' },
           handler: async ({ agent, rawInput }) => {
-            const sessionId = agent.session?.id ?? agent.id
+            const sessionId = sessionKey(agent)
+            const success = text => ({ kind: 'success', text })
+            const failure = text => ({ kind: 'error', text })
             let parts = rawInput.trim().split(/\s+/).filter(Boolean)
-            const stored = modes.get(sessionId)
-            if (parts[0] === 'default') {
-              // A new Session asks once; an explicit choice of this Session wins.
-              if (stored !== undefined) return { kind: 'success', text: 'mode=kept' }
-              const configured = routingConfig().defaultMode
-              if (typeof configured !== 'string' || configured.trim() === '') return { kind: 'success', text: 'mode=skip' }
-              parts = configured.trim().split(/\s+/).filter(Boolean)
-            }
-            const current = stored
-            if (parts[0] === 'routes') {
-              // The dock asks which subagents exist instead of reading settings.
-              return { kind: 'success', text: `routes=${providerNames(config).join(',')}` }
-            }
+            if (parts[0] === 'routes') return success(`routes=${providerNames(config).join(',')}`)
             if (parts[0] === 'singleRoutes') {
-              // Single mode assigns the Session's turn to one route, so it only
-              // applies to providers that are both a subagent and a model route:
-              // an ordinary LLM provider (llm-proxy, deepseek-official) is not a
-              // subagent, and a provider without an adapter cannot answer.
-              const routable = new Set(routableProviders())
-              const capable = providerNames(config).filter(name => routable.has(name))
-              return { kind: 'success', text: `singleRoutes=${capable.join(',')}` }
+              const routable = routableProviders()
+              return success(`singleRoutes=${providerNames(config).filter(name => routable.has(name)).join(',')}`)
             }
             if (parts[0] === 'models') {
-              // The agent's own live catalogue, not the harness LLM list: the
-              // single-route model picker must only offer models that agent runs.
-              const route = parts[1]
-              if (route === undefined) return { kind: 'error', text: 'models needs a route: models codex|smartwork|claude-code' }
-              const ids = await agentModels(ctx, route)
-              return { kind: 'success', text: `models=${ids.join(',')}` }
+              if (parts[1] === undefined) return failure('models needs a route')
+              return success(`models=${(await agentModels(ctx, parts[1])).join(',')}`)
             }
-            if (parts.length === 0) {
-              // Trust the Session's own selection over the stored record: an older
-              // record could have been written by a switch that never took.
-              const actual = (() => { try { return agent?.model?.current?.() } catch { return undefined } })()
-              const stale = current?.mode === 'single'
-                && actual?.provider !== current.routes[0]
-              if (stale) {
-                await modes.put(sessionId, { mode: 'native', routes: [], model: '' })
-                return { kind: 'success', text: 'mode=native (single route was not active; record corrected)' }
+
+            return forSession(sessionId, async () => {
+              const current = modes.get(sessionId)
+              const actual = agent.model?.current()
+              const activeSingle = current?.mode === 'single' && actual !== undefined && current.routes[0] === actual.provider
+              const requiresPrimary = current?.mode === 'multi'
+                && (actual === undefined || providerNames(config).includes(actual.provider))
+              if (parts[0] === 'status') return success(`mode-json=${JSON.stringify(readStatus(agent, current, actual))}`)
+              const status = modeState(current, actual)
+              if (parts.length === 0) {
+                if (status.kind === 'single') return success(`mode=single:${status.route}:${status.model}${status.effort === '' ? '' : `:${status.effort}`}`)
+                if (status.kind === 'multi') return success(`mode=multi:${status.routes.join(',')}`)
+                return success('mode=native')
               }
-              const shown = current === undefined
-                ? 'native'
-                : current.mode === 'single'
-                  ? `single:${current.routes[0] ?? ''}${current.model === '' ? '' : `:${current.model}`}`
-                  : `multi:${current.routes.join(',')}`
-              return { kind: 'success', text: `mode=${shown}` }
-            }
-            const mode = parts[0]
-            if (mode === 'native') {
-              const controller = ctx.get('sessionController')
-              const previous = current?.previousProvider === undefined
+              if (parts[0] === 'default') {
+                if (current !== undefined) return success('mode=kept')
+                const configured = routingConfig().defaultMode
+                if (typeof configured !== 'string' || configured.trim() === '') return success('mode=skip')
+                parts = configured.trim().split(/\s+/)
+              }
+
+              const storedSelection = current?.previousProvider === undefined
                 ? undefined
-                : { provider: current.previousProvider, model: current.previousModel ?? '' }
-              // Hand the Session back its own model first; the record follows only
-              // once the switch is real, so a failed restore cannot claim "native".
-              if (previous !== undefined) {
-                if (controller?.selectModel === undefined) {
-                  return { kind: 'error', text: 'restoring failed: this host exposes no model selection; mode unchanged' }
-                }
-                const defaultBefore = readDefault()
-                try {
-                  await controller.selectModel({
-                    sessionId,
-                    provider: previous.provider,
-                    model: previous.model,
-                    ...current.previousReasoningEffort === undefined
-                      ? {}
-                      : { reasoningEffort: current.previousReasoningEffort },
-                  })
-                  // Do not let restoring this Session overwrite the shared default.
-                  await restoreDefault(defaultBefore)
-                } catch (error) {
-                  return { kind: 'error', text: `restoring failed: ${String(error?.message ?? error)}; mode unchanged` }
-                }
-              }
-              await modes.put(sessionId, { mode: 'native', routes: [], model: '' })
-              if (previous === undefined) {
-                return { kind: 'success', text: 'mode=native (no saved model; pick one in the model selector)' }
-              }
-              return { kind: 'success', text: `mode=native:${previous.provider}/${previous.model}` }
-            }
-            if (mode === 'single') {
-              const route = parts[1]
-              if (route === undefined) return { kind: 'error', text: 'single needs a route: single codex|claude-code' }
-              // A route the LLM seam does not serve can never answer the Session:
-              // say so instead of parking a record the selector cannot honour.
-              const routable = routableProviders()
-              if (routable.length > 0 && !routable.includes(route)) {
-                const known = providerNames(config)
-                return {
-                  kind: 'error',
-                  text: known.includes(route)
-                    ? `"${route}" has no model route registered (routable: ${routable.join(', ')}); mode unchanged. `
-                      + 'Enable its plugin bundle, or use /agents multi to delegate through the subagent tool.'
-                    : `unknown route "${route}" (${known.join(', ')}); mode unchanged.`,
-                }
-              }
-              const model = parts[2] ?? providerModel(config, route)
-              // Snapshot the model native mode should restore. Two rules keep it
-              // honest: a Session already in single mode keeps its original
-              // snapshot, because selectModel also rewrites the global default in
-              // the background, so re-snapshotting here would record the route it
-              // is on now (switching A→B would store A instead of the harness
-              // model); otherwise read the Session's own live model, not the
-              // global default another Session's single switch may have polluted.
-              const alreadySingle = current?.mode === 'single'
-              const before = alreadySingle
-                ? undefined
-                : (() => { try { return agent?.model?.current?.() } catch { return undefined } })()
-              const snapshot = alreadySingle || before === undefined || before.provider === route
-                ? {
-                    // A repeated switch keeps the earlier snapshot.
-                    ...current?.previousProvider === undefined ? {} : { previousProvider: current.previousProvider },
-                    ...current?.previousModel === undefined ? {} : { previousModel: current.previousModel },
-                    ...current?.previousReasoningEffort === undefined ? {} : { previousReasoningEffort: current.previousReasoningEffort },
-                  }
                 : {
-                    previousProvider: before.provider,
-                    previousModel: before.model,
-                    ...before.reasoningEffort === undefined ? {} : { previousReasoningEffort: before.reasoningEffort },
+                    provider: current.previousProvider,
+                    model: current.previousModel ?? '',
+                    ...(current.previousReasoningEffort === undefined ? {} : { reasoningEffort: current.previousReasoningEffort }),
                   }
-              // Switching is what makes the mode real: the Session's next request
-              // goes to that route instead of the harness model. Record it only
-              // after the switch, so `/agents` never reports a mode that is not on.
-              const controller = ctx.get('sessionController')
-              if (controller?.selectModel === undefined) {
-                return { kind: 'error', text: `cannot switch to single:${route}: this host exposes no model selection; mode unchanged` }
-              }
+              const mode = parts[0]
               try {
-                const defaultBefore = readDefault()
-                await controller.selectModel({ sessionId, provider: route, model })
-                // Do not let this Session's switch rewrite the shared default:
-                // the route must answer this Session, not become every Session's.
-                await restoreDefault(defaultBefore)
+                if (mode === 'single') {
+                  const route = parts[1]
+                  if (!providerNames(config).includes(route) || !routableProviders().has(route)) {
+                    return failure(`No single route is available for "${route ?? ''}"`)
+                  }
+                  const model = parts[2] ?? providerModel(config, route)
+                  const effort = parts[3]
+                  const previous = (activeSingle ? storedSelection : actual) ?? sharedSelection()
+                  if (model === '' || previous === undefined) return failure('Choose a model for this session first')
+                  const selected = { provider: route, model, ...(effort === undefined ? {} : { reasoningEffort: effort }) }
+                  await setMode(agent, sessionId, {
+                    mode: 'single', routes: [route], model,
+                    ...(effort === undefined ? {} : { reasoningEffort: effort }),
+                    previousProvider: previous.provider,
+                    previousModel: previous.model,
+                    ...(previous.reasoningEffort === undefined ? {} : { previousReasoningEffort: previous.reasoningEffort }),
+                  }, selected, actual)
+                  return success(`mode=single:${route}:${model}${effort === undefined ? '' : `:${effort}`}`)
+                }
+
+                if (mode !== 'native' && mode !== 'multi') return failure(`unknown mode "${mode}"; use native, single, or multi`)
+                const routes = mode === 'multi' ? [...new Set((parts[1] ?? '').split(',').filter(Boolean))] : []
+                if (mode === 'multi') {
+                  const available = availableDelegates(agent)
+                  if (routes.length === 0 || routes.some(route => !available.has(route))) {
+                    return failure('Choose installed delegation routes, such as multi codex,claude-code')
+                  }
+                }
+
+                let restored = activeSingle || requiresPrimary ? storedSelection ?? sharedSelection() : actual
+                if (mode === 'multi' && (restored === undefined || providerNames(config).includes(restored.provider))) {
+                  const primary = sharedSelection()
+                  restored = primary !== undefined && !providerNames(config).includes(primary.provider) ? primary : undefined
+                }
+                if (restored === undefined && (activeSingle || requiresPrimary || mode === 'multi')) {
+                  return failure('Choose a primary model in the session model selector first')
+                }
+                await setMode(agent, sessionId, { mode, routes, model: '' }, restored === actual ? undefined : restored, actual)
+                return success(mode === 'multi' ? `mode=multi:${routes.join(',')}` : 'mode=native')
               } catch (error) {
-                return { kind: 'error', text: `switching failed: ${String(error?.message ?? error)}; mode unchanged` }
+                return failure(`Unable to change session mode: ${String(error?.message ?? error)}`)
               }
-              const same = current?.mode === 'single' && current.routes?.[0] === route && current.model === model
-              if (same) return { kind: 'success' }
-              await modes.put(sessionId, { mode: 'single', routes: [route], model, ...snapshot })
-              return { kind: 'success', text: `mode=single:${route}${model === '' ? '' : `:${model}`}` }
-            }
-            if (mode === 'multi') {
-              const routes = (parts[1] ?? '').split(',').map(name => name.trim()).filter(Boolean)
-              if (routes.length === 0) return { kind: 'error', text: 'multi needs routes: multi codex,claude-code' }
-              const same = current?.mode === 'multi'
-                && current.routes?.length === routes.length
-                && routes.every(name => current.routes.includes(name))
-              if (same) return { kind: 'success' }
-              await modes.put(sessionId, {
-                mode: 'multi',
-                routes,
-                model: '',
-                ...current?.previousProvider === undefined ? {} : { previousProvider: current.previousProvider },
-                ...current?.previousModel === undefined ? {} : { previousModel: current.previousModel },
-                ...current?.previousReasoningEffort === undefined ? {} : { previousReasoningEffort: current.previousReasoningEffort },
-              })
-              return { kind: 'success', text: `mode=multi:${routes.join(',')}` }
-            }
-            return { kind: 'error', text: `unknown mode "${mode}"; use native, single, or multi` }
+            })
           },
         }), 'subagent-manager: mode command')
       })
@@ -582,7 +626,7 @@ export function apply(ctx, config) {
       trace(`modes failed: ${String(error?.stack ?? error).slice(0, 600)}`)
       ctx.logger?.warn?.(`subagent-manager: session mode storage unavailable: ${String(error)}`)
     })
-  }
+  })
 
   // The configuration editor serializes writes through the hot-reload queue and
   // refuses to start while that queue owns the current async context. A plugin
@@ -603,10 +647,8 @@ export function apply(ctx, config) {
     return Array.isArray(value) ? value.map(item => ({ ...item })) : []
   }
 
-  /** @param items - section to persist. */
-  const writeSection = async (items) => {
-    await settings.update(NS, { providers: items })
-  }
+  const sectionRevision = () => settings.describe().find(item => item.ns === NS)?.revision
+  const writeSection = (items, revision) => settings.update(NS, { providers: items }, revision)
 
   let lastSeen = JSON.stringify(readSection())
   let busy = false
@@ -649,20 +691,16 @@ export function apply(ctx, config) {
 
   /** One reconcile pass: discovery, then rows-to-section or section-to-rows. */
   const pass = async () => {
-    const stored = readSection()
+    const revision = sectionRevision()
+    if (revision === undefined) return
+    const section = readSection()
     const discovered = await discover(ctx)
-    const known = new Set(stored.map(item => item.id))
-    const added = [...discovered.values()].filter(item => !known.has(item.id))
-    let section = stored
-    if (added.length > 0) {
-      section = [...stored, ...added.map(item => ({ ...item }))]
-      await writeSection(section)
-      lastSeen = JSON.stringify(section)
-    }
+    if (sectionRevision() !== revision) return
     if (JSON.stringify(section) !== lastSeen) {
       // The section is the user's intent: push it onto the provider rows.
       let failures = 0
       for (const item of section) {
+        if (sectionRevision() !== revision) return
         try {
           await writeRow(item, discovered.get(item.id))
         } catch (error) {
@@ -685,6 +723,13 @@ export function apply(ctx, config) {
       return
     }
     if (Date.now() < settleUntil) return
+    const known = new Set(section.map(item => item.id))
+    const added = [...discovered.values()].filter(item => !known.has(item.id))
+    if (added.length > 0) {
+      await writeSection([...section, ...added], revision)
+      lastSeen = JSON.stringify([...section, ...added])
+      return
+    }
     // Otherwise the rows are the truth: reflect them, so the page never lies.
     let changed = false
     const pulled = section.map((item) => {
@@ -708,7 +753,7 @@ export function apply(ctx, config) {
       }
     })
     if (changed) {
-      await writeSection(pulled)
+      await writeSection(pulled, revision)
       lastSeen = JSON.stringify(pulled)
     }
   }

@@ -15,7 +15,7 @@ import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-import { renderPrompt, renderTurns } from './render.js'
+import { createTranscriptTracker, renderPrompt, renderTurns } from './render.js'
 
 /** Provider route registered on the LLM seam. */
 export const PROVIDER = 'claude-code'
@@ -38,13 +38,11 @@ const CLAUDE_MODES = {
   'dontAsk': { permissionMode: 'dontAsk' },
 }
 
-/**
- * @param mode - configured route approval mode.
- * @returns SDK options; an unknown mode falls back to full access so a bad
- *          stored value never silently downgrades an existing Session.
- */
+/** Resolve permissions without granting bypass for blank or invalid settings. */
 function claudePermission(mode) {
-  return CLAUDE_MODES[mode] ?? CLAUDE_MODES['bypassPermissions']
+  const effective = mode || 'dontAsk'
+  if (!Object.hasOwn(CLAUDE_MODES, effective)) throw new Error(`Unsupported Claude approval mode "${effective}"`)
+  return CLAUDE_MODES[effective]
 }
 
 /**
@@ -69,7 +67,8 @@ export function createClaudeRoute(options) {
 
   /** Per-Session SDK session state. */
   const sessions = new Map()
-  const tracker = createTranscriptTrackerLike()
+  const tracker = createTranscriptTracker()
+  const active = new Set()
 
   /**
    * @param sessionId - Session whose working directory the turn runs in.
@@ -97,6 +96,7 @@ export function createClaudeRoute(options) {
     name: model,
     context: { contextWindow: 200_000 },
     inputModalities: ['text'],
+    reasoning: { efforts: ['low', 'medium', 'high', 'xhigh', 'max'].map(id => ({ id, name: id })) },
   })
 
   /**
@@ -106,71 +106,81 @@ export function createClaudeRoute(options) {
    * @returns chunk stream.
    */
   async function* run(request, model) {
-    const key = typeof request.sessionId === 'string' && request.sessionId !== ''
-      ? request.sessionId
-      : `ephemeral:${Math.random()}`
-    const cwd = workingDirectory(request.sessionId)
+    request.signal?.throwIfAborted()
+    const key = request.sessionId || undefined
+    if (key !== undefined && active.has(key)) throw new Error('Claude already has a running turn for this session')
     const turns = renderTurns(request.messages)
     if (turns.length === 0) throw new Error('claude route received no user text to answer')
-
-    const state = sessions.get(key)
-    const carry = state !== undefined && state.cwd === cwd && state.model === model
+    const cwd = workingDirectory(key)
+    const routeSettings = settings?.() ?? {}
+    const approval = claudePermission(routeSettings.approvalMode)
+    const effort = request.reasoningEffort || routeSettings.reasoningEffort || undefined
+    const previous = key === undefined ? undefined : sessions.get(key)
+    const carry = previous !== undefined && Date.now() - previous.at < IDLE_MS
+      && previous.cwd === cwd && previous.model === model
+      && previous.permission === approval.permissionMode && previous.effort === effort
       ? tracker.delta(key, turns)
       : undefined
-    if (carry === undefined) {
+    let sessionId = carry === undefined ? undefined : previous.sessionId
+    if (key !== undefined) {
+      active.add(key)
       sessions.delete(key)
       tracker.forget(key)
     }
-    const prompt = carry ?? renderPrompt(request.messages)
 
-    const { query } = await sdk()
     const controller = new AbortController()
     const signal = request.signal
-    const abort = () => { controller.abort() }
+    const abort = () => controller.abort(signal.reason)
     signal?.addEventListener('abort', abort, { once: true })
-    const timer = setTimeout(() => { controller.abort() }, TURN_TIMEOUT_MS)
-
-    let text = ''
-    let sessionId = state?.sessionId
+    const timer = setTimeout(() => controller.abort(new Error('Claude turn timed out')), TURN_TIMEOUT_MS)
     let open = false
+    let text = ''
+    let completed = false
     try {
-      const routeSettings = settings?.() ?? {}
+      const { query } = await sdk()
+      controller.signal.throwIfAborted()
       for await (const message of query({
-        prompt,
+        prompt: carry ?? renderPrompt(request.messages),
         options: {
           abortController: controller,
           cwd,
           ...(model === '' ? {} : { model }),
-          ...claudePermission(routeSettings.approvalMode),
-          ...(typeof routeSettings.reasoningEffort === 'string' && routeSettings.reasoningEffort !== ''
-            ? { effort: routeSettings.reasoningEffort }
-            : {}),
-          persistSession: true,
+          ...approval,
+          ...(effort === undefined ? {} : { effort }),
+          persistSession: key !== undefined,
           ...(sessionId === undefined ? {} : { resume: sessionId }),
         },
       })) {
-        if (message?.type === 'system' && typeof message.session_id === 'string' && message.session_id !== '') {
-          sessionId = message.session_id
-          continue
-        }
-        if (message?.type !== 'assistant') continue
-        for (const block of message.message?.content ?? []) {
-          if (block?.type !== 'text' || typeof block.text !== 'string' || block.text === '') continue
-          if (!open) {
-            open = true
-            yield { type: 'block-start', index: 0, blockType: 'text' }
+        controller.signal.throwIfAborted()
+        if (message?.type === 'result') {
+          if (message.is_error || message.subtype !== 'success') {
+            throw new Error(message.errors?.[0] ?? 'Claude did not complete the turn')
           }
-          text += block.text
-          yield { type: 'text-delta', index: 0, text: block.text }
+          completed = true
+        } else if (message?.type === 'system' && message.subtype === 'init') {
+          if (typeof message.session_id === 'string' && message.session_id !== '') sessionId = message.session_id
+        } else if (message?.type === 'assistant') {
+          for (const block of message.message?.content ?? []) {
+            if (block?.type !== 'text' || typeof block.text !== 'string' || block.text === '') continue
+            if (!open) {
+              open = true
+              yield { type: 'block-start', index: 0, blockType: 'text' }
+            }
+            text += block.text
+            yield { type: 'text-delta', index: 0, text: block.text }
+          }
         }
       }
-      if (sessionId !== undefined) {
-        sessions.set(key, { sessionId, cwd, model, at: Date.now() })
+      controller.signal.throwIfAborted()
+      if (!completed) throw new Error('Claude closed the stream without a result')
+      if (key !== undefined && sessionId !== undefined) {
+        sessions.set(key, { sessionId, cwd, model, permission: approval.permissionMode, effort, at: Date.now() })
         tracker.commit(key, turns)
       }
     } finally {
       clearTimeout(timer)
       signal?.removeEventListener('abort', abort)
+      if (key !== undefined) active.delete(key)
     }
     if (!open) yield { type: 'block-start', index: 0, blockType: 'text' }
     yield { type: 'block-end', index: 0, block: { type: 'text', text } }
@@ -198,36 +208,6 @@ export function createClaudeRoute(options) {
     /** Stop tracking sessions; the SDK owns their processes. */
     dispose() {
       sessions.clear()
-    },
-  }
-}
-
-/**
- * Minimal tracker mirroring the Codex one, kept local so the routes stay
- * independent of each other's internals.
- * @returns `{ delta, commit, forget }`.
- */
-function createTranscriptTrackerLike() {
-  const seen = new Map()
-  const fingerprint = (turn) => {
-    let hash = 0
-    for (let index = 0; index < turn.length; index += 1) hash = (hash * 31 + turn.charCodeAt(index)) | 0
-    return `${turn.length}:${hash}`
-  }
-  return {
-    delta(key, turns) {
-      const previous = seen.get(key)
-      if (previous === undefined || previous.length >= turns.length) return undefined
-      for (let index = 0; index < previous.length; index += 1) {
-        if (previous[index] !== fingerprint(turns[index])) return undefined
-      }
-      return turns.slice(previous.length).join('\n\n')
-    },
-    commit(key, turns) {
-      seen.set(key, turns.map(fingerprint))
-    },
-    forget(key) {
-      seen.delete(key)
     },
   }
 }
