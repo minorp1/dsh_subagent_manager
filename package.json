@@ -19,6 +19,7 @@
     "index.js",
     "client.js",
     "efforts.js",
+    "session-mode-logic.js",
     "claude-catalog.js",
     "codex-catalog.js",
     "codex-thread.js",

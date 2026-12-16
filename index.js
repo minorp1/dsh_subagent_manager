@@ -20,6 +20,7 @@ import { codexModels } from './codex-catalog.js'
 import { createClaudeRoute } from './claude-route.js'
 import { PROVIDER as ROUTE_PROVIDER, createCodexRoute } from './routes.js'
 import { importFromInstall, installRoots, openSessionModes } from './session-mode.js'
+import { formatMode, modeStateOf, planModeChange, sameSelection } from './session-mode-logic.js'
 
 /** Settings namespace of this page: the profile entry id of this row. */
 const NS = 'subagent-manager'
@@ -402,8 +403,6 @@ export function apply(ctx, config) {
         }), 'subagent-manager: session delegation guard')
       })
 
-      const sameSelection = (a, b) => a?.provider === b?.provider
-        && a?.model === b?.model && a?.reasoningEffort === b?.reasoningEffort
       const setMode = async (agent, sessionId, next, selected, expected) => {
         if (selected === undefined) {
           await modes.put(sessionId, next)
@@ -433,21 +432,10 @@ export function apply(ctx, config) {
         }
       }
 
-      const modeState = (current, actual) => {
-        const activeSingle = current?.mode === 'single' && actual !== undefined && current.routes[0] === actual.provider
-        const requiresPrimary = current?.mode === 'multi'
-          && (actual === undefined || providerNames(config).includes(actual.provider))
-        return activeSingle
-          ? { kind: 'single', route: actual.provider, model: actual.model, effort: actual.reasoningEffort ?? '', routes: [] }
-          : current?.mode === 'multi' && !requiresPrimary
-            ? { kind: 'multi', route: '', model: '', effort: '', routes: current.routes }
-            : { kind: 'native', route: '', model: '', effort: '', routes: [] }
-      }
-
       const readStatus = (agent, current, actual) => {
         const routable = routableProviders()
         return {
-          mode: modeState(current, actual),
+          mode: modeStateOf(current, actual, providerNames(config)),
           routes: [...availableDelegates(agent)],
           singleRoutes: providerNames(config).filter(name => routable.has(name)),
         }
@@ -482,76 +470,25 @@ export function apply(ctx, config) {
             return forSession(sessionId, async () => {
               const current = modes.get(sessionId)
               const actual = agent.model?.current()
-              const activeSingle = current?.mode === 'single' && actual !== undefined && current.routes[0] === actual.provider
-              const requiresPrimary = current?.mode === 'multi'
-                && (actual === undefined || providerNames(config).includes(actual.provider))
               if (parts[0] === 'status') return success(`mode-json=${JSON.stringify(readStatus(agent, current, actual))}`)
-              const status = modeState(current, actual)
+              const status = modeStateOf(current, actual, providerNames(config))
               if (parts.length === 0) {
-                if (status.kind === 'single') return success(`mode=single:${status.route}:${status.model}${status.effort === '' ? '' : `:${status.effort}`}`)
-                if (status.kind === 'multi') return success(`mode=multi:${status.routes.join(',')}`)
-                return success('mode=native')
+                return success(formatMode(status))
               }
-              const storedSelection = current?.previousProvider === undefined
-                ? undefined
-                : {
-                    provider: current.previousProvider,
-                    model: current.previousModel ?? '',
-                    ...(current.previousReasoningEffort === undefined ? {} : { reasoningEffort: current.previousReasoningEffort }),
-                  }
-              const mode = parts[0]
               try {
-                if (mode === 'single') {
-                  const route = parts[1]
-                  if (!providerNames(config).includes(route) || !routableProviders().has(route)) {
-                    return failure(`No single route is available for "${route ?? ''}"`)
-                  }
-                  const model = parts[2] ?? providerModel(config, route)
-                  const effort = parts[3]
-                  // The restore point is Session-local on purpose: the shared
-                  // default may already be a route another Session's switch
-                  // wrote, and restoring to it would hand this Session to that
-                  // agent on `/agents native`.
-                  const previous = activeSingle ? storedSelection : actual
-                  if (model === '' || previous === undefined) {
-                    return failure('Choose a model for this session first')
-                  }
-                  const selected = { provider: route, model, ...(effort === undefined ? {} : { reasoningEffort: effort }) }
-                  await setMode(agent, sessionId, {
-                    mode: 'single', routes: [route], model,
-                    ...(effort === undefined ? {} : { reasoningEffort: effort }),
-                    previousProvider: previous.provider,
-                    previousModel: previous.model,
-                    ...(previous.reasoningEffort === undefined ? {} : { previousReasoningEffort: previous.reasoningEffort }),
-                  }, selected, actual)
-                  return success(`mode=single:${route}:${model}${effort === undefined ? '' : `:${effort}`}`)
-                }
-
-                if (mode !== 'native' && mode !== 'multi') return failure(`unknown mode "${mode}"; use native, single, or multi`)
-                const routes = mode === 'multi' ? [...new Set((parts[1] ?? '').split(',').filter(Boolean))] : []
-                if (mode === 'multi') {
-                  const available = availableDelegates(agent)
-                  if (routes.length === 0 || routes.some(route => !available.has(route))) {
-                    return failure('Choose installed delegation routes, such as multi codex,claude-code')
-                  }
-                }
-
-                // Leaving single replays its snapshot. Leaving multi (or a
-                // stale record) has no snapshot, and the current model may be
-                // a route; then the primary has to come from the shared
-                // default, which multi mode needs to orchestrate with anyway.
-                let restored = activeSingle ? storedSelection : actual
-                if (requiresPrimary && (restored === undefined || providerNames(config).includes(restored.provider))) {
-                  const primary = sharedSelection()
-                  restored = primary !== undefined && !providerNames(config).includes(primary.provider) ? primary : undefined
-                }
-                if (restored === undefined && (activeSingle || requiresPrimary || mode === 'multi')) {
-                  return failure(activeSingle
-                    ? 'This single-route record has no restore point; pick a model in the session model selector first'
-                    : 'Choose a primary model in the session model selector first')
-                }
-                await setMode(agent, sessionId, { mode, routes, model: '' }, sameSelection(restored, actual) ? undefined : restored, actual)
-                return success(mode === 'multi' ? `mode=multi:${routes.join(',')}` : 'mode=native')
+                const plan = planModeChange({
+                  words: parts,
+                  current,
+                  actual,
+                  routeNames: providerNames(config),
+                  routable: routableProviders(),
+                  delegates: availableDelegates(agent),
+                  defaultModel: sharedSelection(),
+                  modelOf: route => providerModel(config, route),
+                })
+                if (!plan.ok) return failure(plan.text)
+                await setMode(agent, sessionId, plan.record, plan.select, actual)
+                return success(plan.text)
               } catch (error) {
                 return failure(`Unable to change session mode: ${String(error?.message ?? error)}`)
               }

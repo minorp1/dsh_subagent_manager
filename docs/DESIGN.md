@@ -173,6 +173,7 @@ table: sessions（key = sessionId）
 | `codex-catalog.js` | host | Codex 目录，模型选择器与管理页共用（网关优先，否则一次性 app-server `model/list`，10 min 缓存；两处读同一缓存，不会出现列表不一致） |
 | `claude-catalog.js` | host | Claude Code 目录（Agent SDK `supportedModels()`，10 min 缓存） |
 | `codex-gateway.js` | host | 本地 Codex 网关探测、`-c` spawn 参数、网关模型列表与合并、隐藏/内部模型过滤 |
+| `session-mode-logic.js` | host | `/agents` 的纯决策逻辑（`planModeChange` / `modeStateOf` / `recordFacts` / `storedSelectionOf` / `sameSelection`），无 ctx、无 IO，由 `test/session-mode-logic.test.js` 覆盖 |
 | `session-mode.js` | host | 会话模式 storage domain 的 open/close 封装；`installRoots()` / `importFromInstall()` 也在这里，供 `index.js` 共用 |
 | `client.js` | browser | 页面/卡片/Tab/会话模式 dock（输入框下方 + 新会话 hero）/侧栏图标入口 |
 | `cordis.patch.yml` | — | 插入 host 行 `subagent-manager`（行名 = 包名） |
@@ -226,7 +227,7 @@ Claude Code 走同一骨架，差异在第 5 步的「提交方式」：不 spaw
 
 ### 8.5 会话模式切换（`/agents` 命令）
 
-命令注册在 `commands` 上，形如 `/agents [native|single <route> [model] [effort]|multi <routes>|routes|singleRoutes]`。
+命令注册在 `commands` 上，形如 `/agents [native|single <route> [model] [effort]|multi <routes>|routes|singleRoutes]`。查询类子命令与 `status` 由 handler 直接回答；**模式变更**的全部判断（校验路由、选还原点、组 record、决定是否需要 select）在 `session-mode-logic.js` 的 `planModeChange()` 里完成，handler 只负责把结果交给 `setMode()` 执行。
 
 - **native**：先用会话级 `agent.model.select` 还原接管前快照（`previousProvider/Model/ReasoningEffort`），**成功后才**写 `native` 记录，避免「还原失败却谎报 native」。
 - **single <route> [model] [effort]**：先校验 route 在 LLM 缝上确实可路由（`routableProviders`），再按「防污染」规则快照单路之前的模型、`selectModel(route, model, reasoningEffort?)`，**切换成功后才**写记录。effort 空 = 回退到该 agent 的 `reasoningEffort` 默认（§8.4）。单路是「先切模型、再记账」。
