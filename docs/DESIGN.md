@@ -26,7 +26,7 @@ Subagent Manager 是一个 DSH bundle，在 Web 的 Plugins 视图里提供一�
 ### 2.1 原生模式（native）
 
 - 原本的 DSH 调用方式：harness 主模型直接回答，全部工具可用，不做任何强制。
-- 是另两种模式的「地面态」：退出 single / collaboration 时必须能回到它（已由 `previousProvider/Model/ReasoningEffort` 快照 + `sessionController.selectModel` 还原）。
+- 是另两种模式的「地面态」：退出 single / collaboration 时必须能回到它（已由 `previousProvider/Model/ReasoningEffort` 快照 + 会话级 `agent.model.select` 还原）。
 - 现状已实现，无差距。
 
 ### 2.2 单路模式（single）
@@ -90,7 +90,7 @@ DSH 只做转发，选定 agent 全权回答，harness 主模型不参与（结�
 ```
 ┌─────────────────────────────── 浏览器（Web）───────────────────────────────┐
 │ client.js                                                                    │
-│   页面渲染 · provider 卡片 · 双 Tab · 会话模式 dock · 新会话默认模式 pill    │
+│   页面渲染 · provider 卡片 · 双 Tab · 会话模式 dock（输入框 + 新会话 hero）  │
 │   写入：form.mutate([{op:'set', path:['providers'], …}], revision)           │
 └───────────────┬──────────────────────────────────────────────────────────────┘
                 │  settings service（volatile 段 subagent-manager）
@@ -103,8 +103,8 @@ DSH 只做转发，选定 agent 全权回答，harness 主模型不参与（结�
 │ claude-route.js    Claude Code 作为模型路由：Agent SDK + 会话续传 + stream   │
 │ render.js          各路由共享的转录渲染 + 转录指纹追踪                        │
 │ codex-thread.js    每会话一个常驻 app-server 线程（JSON-RPC）                 │
-│ codex-route.js     模型选择器用的 Codex 目录（一次性 app-server 查询）        │
-│ codex-catalog.js   管理页用的 Codex 目录（含网关合并）                        │
+│ codex-catalog.js   Codex 目录（网关优先；否则一次性 app-server 查询），      │
+│                   模型选择器与管理页共用                                      │
 │ claude-catalog.js  Claude Code 目录（Agent SDK supportedModels）             │
 │ codex-gateway.js   本地 Codex 网关探测 + spawn 参数 + 模型列表/合并           │
 │ session-mode.js    会话模式 storage domain（open/close）                      │
@@ -136,15 +136,12 @@ ProviderConfig = {
   editable: boolean = true, // 该行是否接受模型覆盖
 }
 
-RoutingConfig = {
-  defaultMode: string = '', // 新建会话的起始模式：'native' | 'single <route>' | 'multi <route,route>'
-}
-
 Config = {
   providers: ProviderConfig[] = [],      // volatile
-  routing: RoutingConfig = { defaultMode: '' }, // volatile
 }
 ```
+
+> 曾有一个 `routing.defaultMode` 字段（新会话起始模式），其浏览器写入端在 `b97ba6c` 被一并移除后已无任何调用者，随本次整理删除；`/agents default` 子命令同时移除。若将来恢复「新会话默认模式」，需同时补回 schema、写入端与命令处理器。
 
 ### 6.2 会话模式 storage domain（`session-mode.js`）
 
@@ -172,12 +169,11 @@ table: sessions（key = sessionId）
 | `claude-route.js` | host | 把 Claude Code 做成 LLM 缝模型路由：Agent SDK `query()` + 会话续传（`persistSession`/`resume`）+ 转录指纹增量 + `stream()` |
 | `render.js` | host | 各路由共享的转录渲染（`renderTurns`/`renderPrompt`）与转录指纹追踪（`createTranscriptTracker`） |
 | `codex-thread.js` | host | 每会话一个常驻 `codex app-server --stdio` 线程池；JSON-RPC 握手/发问；无人值守审批应答；token 用量日志 |
-| `codex-route.js` | host | 模型选择器用的 Codex 账号目录（一次性 app-server 查询，10 min 缓存） |
-| `codex-catalog.js` | host | 管理页用的 Codex 目录（同查询 + 网关合并） |
+| `codex-catalog.js` | host | Codex 目录，模型选择器与管理页共用（网关优先，否则一次性 app-server `model/list`，10 min 缓存；两处读同一缓存，不会出现列表不一致） |
 | `claude-catalog.js` | host | Claude Code 目录（Agent SDK `supportedModels()`，10 min 缓存） |
 | `codex-gateway.js` | host | 本地 Codex 网关探测、`-c` spawn 参数、网关模型列表与合并、隐藏/内部模型过滤 |
-| `session-mode.js` | host | 会话模式 storage domain 的 open/close 封装 |
-| `client.js` | browser | 页面/卡片/Tab/会话模式 dock/新会话默认模式 pill/侧栏图标入口 |
+| `session-mode.js` | host | 会话模式 storage domain 的 open/close 封装；`installRoots()` / `importFromInstall()` 也在这里，供 `index.js` 共用 |
+| `client.js` | browser | 页面/卡片/Tab/会话模式 dock（输入框下方 + 新会话 hero）/侧栏图标入口 |
 | `cordis.patch.yml` | — | 插入 host 行 `subagent-manager`（行名 = 包名） |
 | `locale/{zh,en}.json` | — | 部分文案的 locale 字典（`subagentManager` 命名空间） |
 
@@ -185,7 +181,7 @@ table: sessions（key = sessionId）
 
 ### 8.1 发现（`discover`）
 
-遍历 `ctx.root.loader.entries()`，两条规则：
+遍历 `ctx.get('configEditor').entries()`，两条规则：
 
 1. **agent provider 行**：entry id 以 `subagent-` 开头，且 resolved config 里有 `providerName`。读 `model`、`candidates`、`permissionMode`；`editable = 'model' in cfg || 'permissionMode' in cfg`。
    - **候选模型只来自 agent 自己的目录**（`agentModels(ctx, providerName)`，走 `llm.listModels(provider)`，缓存 120 s）。harness 主 LLM 列表（deepseek、llm-proxy…）是另一根轴，绝不能漏进来。
@@ -229,16 +225,16 @@ Claude Code 走同一骨架，差异在第 5 步的「提交方式」：不 spaw
 
 ### 8.5 会话模式切换（`/agents` 命令）
 
-命令注册在 `commands` 上，形如 `/agents [native|single <route> [model] [effort]|multi <routes>|routes|singleRoutes|default]`。
+命令注册在 `commands` 上，形如 `/agents [native|single <route> [model] [effort]|multi <routes>|routes|singleRoutes]`。
 
-- **native**：先用 `sessionController.selectModel` 还原接管前快照（`previousProvider/Model/ReasoningEffort`），**成功后才**写 `native` 记录，避免「还原失败却谎报 native」。
+- **native**：先用会话级 `agent.model.select` 还原接管前快照（`previousProvider/Model/ReasoningEffort`），**成功后才**写 `native` 记录，避免「还原失败却谎报 native」。
 - **single <route> [model] [effort]**：先校验 route 在 LLM 缝上确实可路由（`routableProviders`），再按「防污染」规则快照单路之前的模型、`selectModel(route, model, reasoningEffort?)`，**切换成功后才**写记录。effort 空 = 回退到该 agent 的 `reasoningEffort` 默认（§8.4）。单路是「先切模型、再记账」。
 - **multi <routes>**：只写记录（不切模型），由主模型通过子智能体工具委派。
-- **routes / singleRoutes / default**：给 browser dock 与新会话 pill 查询用；`singleRoutes` 只返回「既是子智能体又是模型路由」的名字。
+- **routes / singleRoutes**：给 browser dock 查询用；`singleRoutes` 只返回「既是子智能体又是模型路由」的名字。
 
 读取无参 `/agents` 时，若记录是 single 但当前模型 provider 已不是该 route，判定为陈旧记录并自动纠正为 native。
 
-> **快照防污染（重要）**：`sessionController.selectModel` 会在**后台把全局默认模型 `agentDefaultModel` 也写成所选路由**（DSH 内建行为，不是本 bundle 做的）。所以单路的「之前」快照**不读 `agentDefaultModel`**：会话已处于 single 时沿用既有 `previousProvider`（single A → single B 直接切换不丢原始还原点）；否则读**会话级** `agent.model.current()`（避免别的会话的单路切换污染本会话的还原点）。修复前，`single codex` → `single claude-code` 会把 codex 记成「之前」，导致 `/agents native` 还原回 codex 而非主模型。
+> **快照防污染（重要）**：DSH 的 `sessionController.selectModel` 会在**后台把全局默认模型 `agentDefaultModel` 也写成所选路由**（DSH 内建行为；本 bundle 因此不用它，改走只影响本会话的 `agent.model.select`）。即便如此，单路的「之前」快照**不读 `agentDefaultModel`**，因为全局默认可能已被别的会话污染成路由：会话已处于 single 时沿用既有 `previousProvider`（single A → single B 直接切换不丢原始还原点）；否则读**会话级** `agent.model.current()`（避免别的会话的单路切换污染本会话的还原点）。修复前，`single codex` → `single claude-code` 会把 codex 记成「之前」，导致 `/agents native` 还原回 codex 而非主模型。
 
 > 目标形态（§2.2）：协作模式将取代 `multi` 的角色化编排（§2.3）。
 
@@ -278,11 +274,10 @@ Claude Code 走同一骨架，差异在第 5 步的「提交方式」：不 spaw
 
 | 服务 | 用途 |
 |---|---|
-| `loader` | 遍历 entries 发现 provider |
 | `configEditor` | `edit(entry, () => next)` 写回 provider 行 |
 | `settings` | `update('subagent-manager', …)` 写 volatile 段 |
 | `llm` | `listProviders/listModels` 读目录；`registerAdapter` 挂 Codex / Claude Code 路由 |
-| `sessionController` | `selectModel` 切换会话模型（single/native 的落地） |
+| `agent.model` | `select()` / `current()` 切换与读取**会话级**模型选择（single/native 的落地）。不用 `sessionController.selectModel`：后者会顺带改写全局默认模型，污染其他会话 |
 | `sessions` / `workingDirectory` | 解析会话工作目录 |
 | `profileContext` | profile 目录（解析 CLI 入口、网关路径） |
 | `storageDomain` | 会话模式 domain |
@@ -321,8 +316,9 @@ Claude Code 走同一骨架，差异在第 5 步的「提交方式」：不 spaw
 - 手工改 `cordis.patch.yml` 要到下次启动才反映（section 在启动时从行刷新）。
 - 写入跑在热重载队列外：profile 重载期间保存可能稍晚落地。
 - 启用/禁用/删除 provider bundle 仍需去 Plugins 列表。
-- `dshModels()` / `catalogCache` 目前是遗留死代码（早前「读 harness LLM 列表」方案被 `agentModels` 取代后的残留），尚未删除。
-- 单路支持 Codex 与 Claude Code；转发仍有 PREAMBLE + 角色重写；思考强度未支持（对应 §2.2 的差距）。
+- 单路支持 Codex 与 Claude Code；转发仍有 PREAMBLE + 角色重写（对应 §2.2 的差距）。
+- 思考强度在两条路由上都已接到 agent 调用，但**目录模式**（查询各 agent 可选档位）未做，UI 列表仍是 `client.js` 的 `ROUTE_EFFORTS` 静态表，需与路由的 `reasoning.efforts` 保持一致。
+- `/tmp/codex-usage.log` 保留（合并写入，每 2 s 至多一次）；`/tmp/sm-mode.trace` 诊断输出已删除。
 
 ## 12. 未来演进
 
@@ -335,11 +331,11 @@ Claude Code 走同一骨架，差异在第 5 步的「提交方式」：不 spaw
 - [ ] 转发改为「最小必要映射 + 零额外 framing」：移除 PREAMBLE、角色重写与 system 过滤，忠实透传 role + 内容（§2.2 #1/#2）。
 - [x] 单路扩展到 Claude Code：`claude-route.js`（Agent SDK 会话续传）+ `render.js` 共享渲染（§2.2 #4，Claude Code 部分）。
 - [x] 审批模式归到每个 agent（`providers[].routeApprovalMode`）+ 单路 Tab agent 卡片（§8.7）。
-- [x] 单路 Tab 的默认模型/审批/思考强度按 agent 配置（`singleModel` / `routeApprovalMode` / `reasoningEffort`）；进入单路后可在模型选择器按会话切换模型（§8.4）。思考强度接到 agent 执行仍待办。
+- [x] 单路 Tab 的默认模型/审批/思考强度按 agent 配置（`singleModel` / `routeApprovalMode` / `reasoningEffort`）；进入单路后可在模型选择器按会话切换模型（§8.4）。
 - [ ] 单路扩展到 SmartWork（及其它可路由 agent）：各自实现「原生格式映射 + 会话续传 + 模型/effort 目录」适配（§2.2 #4）。
 - [x] Claude 思考强度接通 SDK `effort`（`low / medium / high / xhigh / max`）。
 - [x] 会话级切 effort：`/agents single <route> <model> <effort>` + mode 记录 `reasoningEffort` + route 读 `request.reasoningEffort`（Claude 生效）。
-- [ ] 思考强度走目录模式：查询各 agent 可选 effort 档位并在 UI 列出（Claude `supportedEffortLevels` / Codex `model/list`）；Codex 接通 `thread/start`（§2.2 #3）。
+- [ ] 思考强度走目录模式：查询各 agent 可选 effort 档位并在 UI 列出（Claude `supportedEffortLevels` / Codex `model/list`），取代 `ROUTE_EFFORTS` 静态表（§2.2 #3）。
 
 ### 协作模式
 
@@ -350,7 +346,7 @@ Claude Code 走同一骨架，差异在第 5 步的「提交方式」：不 spaw
 
 ## 附：版本与构建
 
-- 包：`@local/dsh-subagent-manager`，`package.json` 版本 `0.10.0`；纯 JS，无构建、无依赖、无原生代码。
+- 包：`@local/dsh-subagent-manager`，`package.json` 版本 `0.10.2`；纯 JS，无构建、无依赖、无原生代码。
 - 目标 DSH release：`0.2.2-rc.5`（即当前桌面壳 `@deepseek-ai/dsh-desktop` 的版本，已核实，不是笔误）。
-- 最新 Git tag：`v0.8.6`；`package.json` 的 `0.10.0` 尚未打 tag。**发布前请对齐三处：`package.json` 版本号、Git tag、README 里的 pin 示例（`#v<tag>`）。**
+- 最新 Git tag：`v0.8.1`；`package.json` 的 `0.10.2` 尚未打 tag。**发布前请对齐：`package.json` 版本号与 Git tag**（README 的 pin 示例已改为 `#v<tag>` 占位）。
 - 部署方式：目录直拷或 Git 安装，见根目录 `README.md`。

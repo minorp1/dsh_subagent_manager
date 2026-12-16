@@ -1,9 +1,12 @@
 {
   "name": "@local/dsh-subagent-manager",
-  "version": "0.10.1",
+  "version": "0.10.2",
   "private": true,
   "type": "module",
   "description": "Manage the installed subagent providers and their models from one page in the dsh Web Plugins view",
+  "scripts": {
+    "test": "node --test \"test/*.test.js\""
+  },
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
@@ -17,7 +20,6 @@
     "client.js",
     "claude-catalog.js",
     "codex-catalog.js",
-    "codex-route.js",
     "codex-thread.js",
     "codex-gateway.js",
     "render.js",

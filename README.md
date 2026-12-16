@@ -2,14 +2,15 @@
 
 A Plugins-view page that lists the subagent providers this profile installs — Codex, Claude Code, SmartWork, or any other provider bundle — together with the model and the non-interactive permission mode each one runs its children with, and writes your edits back onto those provider rows.
 
-## Two modes, one Session
+## Three modes, one Session
 
 The model selector is the switch:
 
-- **Single route** — pick **Codex (agent)**. Every model request in that Session is answered by the local Codex CLI; the harness model never receives the turn, so it cannot answer instead.
-- **Collaboration** — keep the default model. It orchestrates and delegates through the subagent tools this page configures, carrying the context it writes into each task brief.
+- **Native** — keep the harness model. It answers directly with every tool available.
+- **Single route** — pick **Codex (agent)** or **Claude Code (agent)**. Every model request in that Session is answered by that local agent; the harness model never receives the turn, so it cannot answer instead.
+- **Team** — keep the harness model and restrict which subagent tools it may delegate to. It orchestrates, carrying the context it writes into each task brief.
 
-The page shows both modes and the Codex route's approval policy. Switching the model back is all it takes to change modes; the transcript is shared.
+The composer button under the input switches modes without touching the model selector, and the transcript is shared across all three. Switching the model by hand has the same effect, because a single-route Session *is* a Session whose selected model is that agent.
 
 ## Local Codex gateway
 
@@ -35,27 +36,30 @@ Session changes model, working directory, or approval mode, after a turn fails,
 or after 20 idle minutes.
 
 `/tmp/codex-usage.log` records each turn's input, cached input, and output
-tokens, so the saving is measurable rather than assumed.
+tokens (coalesced, at most one write every couple of seconds), so the saving
+is measurable rather than assumed.
 
 ## Session modes
 
 A Session keeps one of three modes, stored in this plugin's own storage domain
-(`subagent-session-mode`, never in the Session log):
+(`subagent_session_mode`, never in the Session log):
 
 | Mode | Meaning |
 |---|---|
 | `native` | Nothing is forced; the harness model answers and every tool is available. |
+| `single` | One subagent route owns the Session: its replies, no harness model request. |
+| `multi` | The harness model orchestrates, delegating to the chosen subagents. |
 
 Leaving `single` restores the model the Session had before the route took over:
 `/agents single` snapshots the current selection, `/agents native` replays it.
-| `single` | One subagent route owns the Session: its replies, no harness model request. |
-| `multi` | The harness model orchestrates, delegating to the chosen subagents. |
 
 Set or inspect it from any Session with the `/agents` command:
 
 ```
 /agents                                   → mode=native
 /agents single codex gpt-6-astra          → every turn answered by Codex
+/agents single codex gpt-6-astra high     → … with reasoning effort `high`
+/agents single claude-code                → every turn answered by Claude Code
 /agents multi codex,claude-code           → main model delegates to those two
 /agents native                            → back to the normal Session
 ```
@@ -81,7 +85,7 @@ The host half never writes a value that already matches what the provider runs w
 
 Each provider's list has up to three sources, merged in this order:
 
-1. **The provider's own live catalogue.** SmartWork and other rows that declare `modelProvider` list the models the mounted DSH adapters advertise (`ctx.llm.listProviders()` / `listModels()`, cached 30 s). Codex asks its app-server (`model/list`) once per ten minutes, and Claude Code asks the Agent SDK (`supportedModels()`) the same way — both spawn one short-lived CLI process and cache the answer, including a failed lookup, so a broken login cannot respawn it on every tick.
+1. **The provider's own live catalogue.** SmartWork and other rows that declare `modelProvider` list the models the mounted DSH adapters advertise (`ctx.llm.listProviders()` / `listModels()`, cached 2 min). Codex asks its app-server (`model/list`) once per ten minutes — through the gateway when one is active, so the list matches what the turns use — and Claude Code asks the Agent SDK (`supportedModels()`) the same way. Both spawn one short-lived CLI process and cache the answer, including a failed lookup, so a broken login cannot respawn it on every tick.
 2. **Names already stored** for that provider, so anything you add keeps working.
 3. **The model in force**, so the current choice is always selectable.
 
@@ -111,4 +115,4 @@ The providers it lists are the ones that machine actually installs. Requirements
 
 ### Keeping two machines in sync
 
-Installed from Git, the Plugins page offers **Update** for this bundle: push a new commit on the host, then refresh the bundle's entry. Pin a release by installing `git+https://<host>/<org>/dsh-subagent-manager.git#v0.8.6` instead of the branch head, so the two machines run the same tree.
+Installed from Git, the Plugins page offers **Update** for this bundle: push a new commit on the host, then refresh the bundle's entry. Pin a release by installing `git+https://<host>/<org>/dsh_subagent_manager.git#v<tag>` (see `git tag` in the repository) instead of the branch head, so the two machines run the same tree.
