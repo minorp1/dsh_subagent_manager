@@ -10,6 +10,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { EFFORTS } from '../efforts.js'
 import { createTranscriptTracker, renderTurns } from '../render.js'
 import { gatewaySpawn, mergeCatalogue, DEFAULT_HIDDEN_MODELS } from '../codex-gateway.js'
 
@@ -85,16 +86,15 @@ test('gatewaySpawn: the base URL is escaped as a TOML basic string', () => {
 })
 
 test('settings page effort list matches the effort catalogue each route advertises', () => {
+  // The host routes read `efforts.js` directly; only the browser half keeps
+  // its own copy, because it loads through the module table and cannot import
+  // a sibling file. This pins that copy to the shared table.
   const client = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
-  const efforts = (label) => {
-    const block = client.slice(client.indexOf(`const ROUTE_EFFORTS = {`))
-    const line = block.slice(0, block.indexOf('}')).split('\n').find(l => l.includes(label))
-    return [...line.matchAll(/'([a-z]+)'/g)].map(m => m[1])
+  const table = client.match(/const ROUTE_EFFORTS = \{([\s\S]*?)\n    \}/)
+  assert.ok(table, 'client.js must define ROUTE_EFFORTS')
+  const clientEfforts = {}
+  for (const [, quoted, bare, list] of table[1].matchAll(/^\s*(?:'([^']+)'|([a-z]+)):\s*\[([^\]]*)\]/gm)) {
+    clientEfforts[quoted ?? bare] = [...list.matchAll(/'([a-z]+)'/g)].map(m => m[1])
   }
-  const routes = readFileSync(new URL('../routes.js', import.meta.url), 'utf8')
-  const codexAdvertised = [...routes.match(/efforts: \[([^\]]+)\]/)[1].matchAll(/'([a-z]+)'/g)].map(m => m[1])
-  assert.deepEqual(efforts('codex:'), codexAdvertised, 'client ROUTE_EFFORTS.codex must equal routes.js reasoning.efforts')
-  const claude = readFileSync(new URL('../claude-route.js', import.meta.url), 'utf8')
-  const claudeAdvertised = [...claude.match(/efforts: \[([^\]]+)\]/)[1].matchAll(/'([a-z]+)'/g)].map(m => m[1])
-  assert.deepEqual(efforts("'claude-code':"), claudeAdvertised, 'client ROUTE_EFFORTS.claude-code must equal claude-route.js reasoning.efforts')
+  assert.deepEqual(clientEfforts, EFFORTS, 'client.js ROUTE_EFFORTS must equal efforts.js')
 })

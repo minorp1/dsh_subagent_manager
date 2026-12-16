@@ -546,7 +546,9 @@ export function apply(ctx, config) {
                   restored = primary !== undefined && !providerNames(config).includes(primary.provider) ? primary : undefined
                 }
                 if (restored === undefined && (activeSingle || requiresPrimary || mode === 'multi')) {
-                  return failure('Choose a primary model in the session model selector first')
+                  return failure(activeSingle
+                    ? 'This single-route record has no restore point; pick a model in the session model selector first'
+                    : 'Choose a primary model in the session model selector first')
                 }
                 await setMode(agent, sessionId, { mode, routes, model: '' }, sameSelection(restored, actual) ? undefined : restored, actual)
                 return success(mode === 'multi' ? `mode=multi:${routes.join(',')}` : 'mode=native')

@@ -966,7 +966,10 @@ window.__ModuleLoader__.load({
          * Mount into one slot when the host declares it. `ctx.slots.inject`
          * is synchronous and throws for an undeclared slot, so a host without
          * one of these slots must not take the panel and sidebar entry down
-         * with it: the registration is wrapped instead of yielded raw.
+         * with it. Only that one error is reported as "skipped"; a
+         * registration that fails for any other reason (duplicate id, invalid
+         * options) is logged as an error with its full stack, so it is never
+         * mistaken for a missing slot.
          * @param name - slot name.
          * @param register - callback that registers into the slot.
          * @returns the slot's disposer, or undefined when the slot is absent.
@@ -977,7 +980,11 @@ window.__ModuleLoader__.load({
             ctx.effect(() => dispose, `subagent-manager: ${name}`)
             return dispose
           } catch (error) {
-            console.warn(`subagent-manager: slot ${name} unavailable: ${String(error?.message ?? error)}`)
+            if (error instanceof Error && /slot ".*" is not declared/.test(error.message)) {
+              console.warn(`subagent-manager: slot ${name} not declared by this host; entry skipped`)
+              return undefined
+            }
+            console.error(`subagent-manager: registering into slot ${name} failed: ${String(error?.stack ?? error)}`)
             return undefined
           }
         }

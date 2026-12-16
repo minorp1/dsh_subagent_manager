@@ -14,6 +14,7 @@
 
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
+import { effortsOf } from './efforts.js'
 import { gatewaySpawn, resolveCodexGateway } from './codex-gateway.js'
 import { codexModels } from './codex-catalog.js'
 import { createTranscriptTracker, renderPrompt, renderTurns } from './render.js'
@@ -67,7 +68,7 @@ export function createCodexRoute(options) {
     name: model,
     context: { contextWindow: CONTEXT_WINDOW },
     inputModalities: ['text'],
-    reasoning: { efforts: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh'].map(id => ({ id, name: id })) },
+    reasoning: { efforts: effortsOf(PROVIDER) },
   })
 
   const adapter = {

@@ -167,6 +167,7 @@ table: sessions（key = sessionId）
 | `index.js` | host | 入口：`discover()` 发现 provider、reconcile 循环对齐 section↔行、写回、注册 Codex / Claude Code 路由与 `/agents` 命令 |
 | `routes.js` | host | 把 Codex 做成 LLM 缝模型路由：`adapter` 契约、增量 delta、`stream()` 流式产出（转录渲染已抽到 `render.js`） |
 | `claude-route.js` | host | 把 Claude Code 做成 LLM 缝模型路由：Agent SDK `query()` + 会话续传（`persistSession`/`resume`）+ 转录指纹增量 + `stream()` |
+| `efforts.js` | host | 两条路由的 reasoning-effort 目录（`EFFORTS` / `effortsOf`）；`client.js` 的 `ROUTE_EFFORTS` 是它的浏览器侧副本，由测试钉死 |
 | `render.js` | host | 各路由共享的转录渲染（`renderTurns`/`renderPrompt`）与转录指纹追踪（`createTranscriptTracker`） |
 | `codex-thread.js` | host | 每会话一个常驻 `codex app-server --stdio` 线程池；JSON-RPC 握手/发问；无人值守审批应答；token 用量日志 |
 | `codex-catalog.js` | host | Codex 目录，模型选择器与管理页共用（网关优先，否则一次性 app-server `model/list`，10 min 缓存；两处读同一缓存，不会出现列表不一致） |
@@ -317,7 +318,7 @@ Claude Code 走同一骨架，差异在第 5 步的「提交方式」：不 spaw
 - 写入跑在热重载队列外：profile 重载期间保存可能稍晚落地。
 - 启用/禁用/删除 provider bundle 仍需去 Plugins 列表。
 - 单路支持 Codex 与 Claude Code；转发仍有 PREAMBLE + 角色重写（对应 §2.2 的差距）。
-- 思考强度在两条路由上都已接到 agent 调用，但**目录模式**（查询各 agent 可选档位）未做，UI 列表仍是 `client.js` 的 `ROUTE_EFFORTS` 静态表，需与路由的 `reasoning.efforts` 保持一致。
+- 思考强度在两条路由上都已接到 agent 调用，但**目录模式**（查询各 agent 可选档位）未做：档位来自 `efforts.js` 静态表，`client.js` 持一份浏览器侧副本（模块表加载方式无法 import 兄弟文件），`test/unit.test.js` 断言两者相等。
 - `/tmp/codex-usage.log` 保留（合并写入，每 2 s 至多一次）；`/tmp/sm-mode.trace` 诊断输出已删除。
 
 ## 12. 未来演进

@@ -71,7 +71,7 @@ function query(entry, gateway) {
       if (error === undefined) resolve(models)
       else {
         // A probe that died silently is undebuggable without this.
-        if (stderr !== '') error.message += `\nstderr: ${stderr.trim().slice(-STDERR_TAIL_BYTES)}`
+        if (stderr !== '' && error instanceof Error) error.message += `\nstderr: ${stderr.trim().slice(-STDERR_TAIL_BYTES)}`
         reject(error)
       }
     }

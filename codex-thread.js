@@ -181,7 +181,10 @@ class CodexThread {
       this.ready = true
       yield* this.submit(turn, fullPrompt, effort)
     } catch (error) {
-      if (this.stderr !== '') error.message += `\nstderr: ${this.stderr.trim()}`
+      if (this.stderr !== '') {
+        // `failure` can be any thrown value; only enrich a real Error.
+        if (error instanceof Error) error.message += `\nstderr: ${this.stderr.trim()}`
+      }
       this.stop(error)
       this.turn = undefined
       throw error
@@ -428,9 +431,11 @@ class CodexThread {
       child.stdin.destroy()
       child.kill()
       // A hung app-server may ignore SIGTERM; make sure it cannot outlive us.
-      const force = setTimeout(() => { try { child.kill('SIGKILL') } catch { /* already gone */ } }, KILL_GRACE_MS)
-      force.unref?.()
-      child.once('exit', () => { clearTimeout(force) })
+      if (child.exitCode === null) {
+        const force = setTimeout(() => { try { child.kill('SIGKILL') } catch { /* already gone */ } }, KILL_GRACE_MS)
+        force.unref?.()
+        child.once('exit', () => { clearTimeout(force) })
+      }
     }
   }
 }

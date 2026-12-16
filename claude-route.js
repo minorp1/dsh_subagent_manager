@@ -15,6 +15,7 @@ import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
+import { effortsOf } from './efforts.js'
 import { createTranscriptTracker, renderPrompt, renderTurns } from './render.js'
 
 /** Provider route registered on the LLM seam. */
@@ -98,7 +99,7 @@ export function createClaudeRoute(options) {
     name: model,
     context: { contextWindow: 200_000 },
     inputModalities: ['text'],
-    reasoning: { efforts: ['low', 'medium', 'high', 'xhigh', 'max'].map(id => ({ id, name: id })) },
+    reasoning: { efforts: effortsOf(PROVIDER) },
   })
 
   /**
@@ -179,7 +180,7 @@ export function createClaudeRoute(options) {
       controller.signal.throwIfAborted()
       if (!completed) throw new Error('Claude closed the stream without a result')
       if (key !== undefined && sessionId !== undefined) {
-        sessions.set(key, { sessionId, cwd, model, permission: approval.permissionMode, effort, at: Date.now() })
+        sessions.set(key, { sessionId, cwd, model, permission: approval.permissionMode, at: Date.now() })
         tracker.commit(key, turns)
       }
     } finally {
