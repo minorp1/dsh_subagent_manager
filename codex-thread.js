@@ -26,6 +26,46 @@ const SETUP_TIMEOUT_MS = 60 * 1000
 /** A warm thread is dropped after this long without a turn. */
 const DEFAULT_IDLE_MS = 20 * 60 * 1000
 
+/** Grace period between SIGTERM and SIGKILL when a thread is stopped. */
+const KILL_GRACE_MS = 5000
+
+/** Bytes of stderr kept to explain a failed start. */
+const STDERR_TAIL_BYTES = 2048
+
+/** Usage notifications are coalesced into one log line per this many ms. */
+const USAGE_FLUSH_MS = 2000
+
+/** Pending usage slice per thread, flushed on a timer or at turn end. */
+const usageLines = new Map()
+let usageTimer
+
+/**
+ * Write one usage line to the measurement log, off the notification path.
+ * @param line - the formatted slice.
+ */
+function logUsage(line) {
+  try {
+    appendFileSync('/tmp/codex-usage.log', line)
+  } catch {
+    // Measurement is best effort.
+  }
+}
+
+/**
+ * Queue a usage line; many notifications within one turn coalesce into one write.
+ * @param key - Session identity, for the log label.
+ * @param line - the formatted slice.
+ */
+function queueUsage(key, line) {
+  usageLines.set(key, line)
+  usageTimer ??= setTimeout(() => {
+    usageTimer = undefined
+    for (const pending of usageLines.values()) logUsage(pending)
+    usageLines.clear()
+  }, USAGE_FLUSH_MS)
+  usageTimer.unref?.()
+}
+
 /** Permission fields sent on `thread/start`, mirroring the Codex provider. */
 const APPROVAL_MODES = {
   never: { approvalPolicy: 'never' },
@@ -79,6 +119,7 @@ class CodexThread {
     this.idleTimer = undefined
     this.ready = false
     this.lastUsage = undefined
+    this.stderr = ''
   }
 
   /** @returns true when this thread can answer another turn as-is. */
@@ -115,7 +156,9 @@ class CodexThread {
     child.on('error', (error) => { this.stop(error) })
     child.on('exit', () => { this.stop() })
     child.stdin.on('error', () => { this.stop() })
-    child.stderr.on('data', () => { /* stderr carries no route content */ })
+    // stderr is drained so the pipe never blocks, and its tail travels with
+    // a failed handshake because that is the only place Codex says why.
+    child.stderr.on('data', (chunk) => { this.stderr = (this.stderr + chunk.toString('utf8')).slice(-STDERR_TAIL_BYTES) })
     child.stdout.setEncoding('utf8')
     child.stdout.on('data', (chunk) => { this.consume(chunk) })
 
@@ -138,6 +181,7 @@ class CodexThread {
       this.ready = true
       yield* this.submit(turn, fullPrompt, effort)
     } catch (error) {
+      if (this.stderr !== '') error.message += `\nstderr: ${this.stderr.trim()}`
       this.stop(error)
       this.turn = undefined
       throw error
@@ -355,13 +399,9 @@ class CodexThread {
         const cached = total.cachedInputTokens - before.cachedInputTokens
         const output = total.outputTokens - before.outputTokens
         this.lastUsage = total
-        try {
-          const ratio = input <= 0 ? 0 : Math.round((cached / input) * 100)
-          appendFileSync('/tmp/codex-usage.log',
-            `${new Date().toISOString()} session=${this.key.slice(0, 8)} input=${input} cached=${cached} (${ratio}%) output=${output}\n`)
-        } catch {
-          // Measurement is best effort.
-        }
+        const ratio = input <= 0 ? 0 : Math.round((cached / input) * 100)
+        queueUsage(this.key,
+          `${new Date().toISOString()} session=${this.key.slice(0, 8)} input=${input} cached=${cached} (${ratio}%) output=${output}\n`)
       }
       return
     }
@@ -382,9 +422,16 @@ class CodexThread {
     for (const [, settle] of this.pending) settle({ error: { message: 'codex app-server stopped' } })
     this.pending.clear()
     this.turn?.fail(error ?? new Error('codex app-server stopped'))
-    this.child?.removeAllListeners()
-    this.child?.stdin.destroy()
-    this.child?.kill()
+    const child = this.child
+    if (child !== undefined) {
+      child.removeAllListeners()
+      child.stdin.destroy()
+      child.kill()
+      // A hung app-server may ignore SIGTERM; make sure it cannot outlive us.
+      const force = setTimeout(() => { try { child.kill('SIGKILL') } catch { /* already gone */ } }, KILL_GRACE_MS)
+      force.unref?.()
+      child.once('exit', () => { clearTimeout(force) })
+    }
   }
 }
 
@@ -463,6 +510,12 @@ export function createCodexPool(options) {
     dispose() {
       for (const thread of threads.values()) thread.stop()
       threads.clear()
+      if (usageTimer !== undefined) {
+        clearTimeout(usageTimer)
+        usageTimer = undefined
+        for (const pending of usageLines.values()) logUsage(pending)
+        usageLines.clear()
+      }
     },
   }
 }

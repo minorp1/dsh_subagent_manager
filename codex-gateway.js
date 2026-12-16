@@ -127,9 +127,10 @@ export async function resolveCodexGateway(options = {}) {
  */
 export function gatewaySpawn(gateway) {
   if (gateway === undefined) return { args: [], env: {} }
-  // `-c key=value` parses TOML, so the provider is an inline table rather than
-  // JSON.
-  const provider = `{ name = "gateway", base_url = "${gateway.baseUrl}", env_key = "OPENAI_API_KEY", wire_api = "responses" }`
+  // `-c key=value` parses TOML, so the provider is an inline table. The base
+  // URL comes from the user's own config.toml, but it is still escaped as a
+  // TOML basic string so a quote or backslash in it cannot break the table.
+  const provider = `{ name = "gateway", base_url = ${tomlString(gateway.baseUrl)}, env_key = "OPENAI_API_KEY", wire_api = "responses" }`
   return {
     args: [
       '-c', 'model_provider = "gateway"',
@@ -140,13 +141,23 @@ export function gatewaySpawn(gateway) {
 }
 
 /**
+ * Quote a value as a TOML basic string.
+ * @param value - raw text.
+ * @returns the quoted, escaped literal.
+ */
+function tomlString(value) {
+  return `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
+}
+
+/**
  * Models the gateway accepts but does not advertise.
  *
  * The catalogue endpoint hides a few ids that the `/responses` route serves
- * anyway, verified against this deployment; they are offered only while a
- * gateway is active, because the ChatGPT account route rejects them.
+ * anyway; they are offered only while a gateway is active, because the
+ * ChatGPT account route rejects them. Overridable through the plugin's
+ * config so a deployment is not stuck with the ids hardcoded here.
  */
-export const HIDDEN_MODELS = ['gpt-6.2-sol', 'gpt-6.2-astra']
+export const DEFAULT_HIDDEN_MODELS = ['gpt-6.2-sol', 'gpt-6.2-astra']
 
 /** Gateway ids that exist for internal automation and cannot hold a chat. */
 const INTERNAL_MODELS = new Set(['codex-auto-review'])
@@ -177,9 +188,10 @@ export async function gatewayModels(gateway) {
  * Merge catalogues into one offerable list.
  * @param gateway - live gateway, or undefined when the route uses the account.
  * @param listed - models reported by the gateway or the app-server.
+ * @param hidden - gateway-only ids to append when a gateway is active.
  * @returns deduplicated `{ id, name }` entries, hidden ids last.
  */
-export function mergeCatalogue(gateway, listed) {
+export function mergeCatalogue(gateway, listed, hidden = DEFAULT_HIDDEN_MODELS) {
   const seen = new Set()
   const merged = []
   for (const model of listed) {
@@ -188,7 +200,7 @@ export function mergeCatalogue(gateway, listed) {
     merged.push(model)
   }
   if (gateway !== undefined) {
-    for (const id of HIDDEN_MODELS) {
+    for (const id of hidden) {
       if (seen.has(id)) continue
       seen.add(id)
       merged.push({ id, name: `${id} (gateway)` })

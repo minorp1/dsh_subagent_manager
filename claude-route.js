@@ -69,6 +69,8 @@ export function createClaudeRoute(options) {
   const sessions = new Map()
   const tracker = createTranscriptTracker()
   const active = new Set()
+  /** Abort controllers of turns in flight, so dispose() can stop them. */
+  const inFlight = new Set()
 
   /**
    * @param sessionId - Session whose working directory the turn runs in.
@@ -115,10 +117,12 @@ export function createClaudeRoute(options) {
     const routeSettings = settings?.() ?? {}
     const approval = claudePermission(routeSettings.approvalMode)
     const effort = request.reasoningEffort || routeSettings.reasoningEffort || undefined
+    // `effort` is a per-query option: a resumed session accepts a different
+    // one, so changing it must not cost the Session its warm context.
     const previous = key === undefined ? undefined : sessions.get(key)
     const carry = previous !== undefined && Date.now() - previous.at < IDLE_MS
       && previous.cwd === cwd && previous.model === model
-      && previous.permission === approval.permissionMode && previous.effort === effort
+      && previous.permission === approval.permissionMode
       ? tracker.delta(key, turns)
       : undefined
     let sessionId = carry === undefined ? undefined : previous.sessionId
@@ -130,6 +134,7 @@ export function createClaudeRoute(options) {
 
     const controller = new AbortController()
     const signal = request.signal
+    inFlight.add(controller)
     const abort = () => controller.abort(signal.reason)
     signal?.addEventListener('abort', abort, { once: true })
     const timer = setTimeout(() => controller.abort(new Error('Claude turn timed out')), TURN_TIMEOUT_MS)
@@ -180,6 +185,7 @@ export function createClaudeRoute(options) {
     } finally {
       clearTimeout(timer)
       signal?.removeEventListener('abort', abort)
+      inFlight.delete(controller)
       if (key !== undefined) active.delete(key)
     }
     if (!open) yield { type: 'block-start', index: 0, blockType: 'text' }
@@ -205,8 +211,10 @@ export function createClaudeRoute(options) {
 
   return {
     adapter,
-    /** Stop tracking sessions; the SDK owns their processes. */
+    /** Abort every turn in flight and stop tracking sessions. */
     dispose() {
+      for (const controller of inFlight) controller.abort(new Error('subagent-manager: claude route disposed'))
+      inFlight.clear()
       sessions.clear()
     },
   }

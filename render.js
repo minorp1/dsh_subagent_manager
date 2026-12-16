@@ -10,6 +10,8 @@
  * @module @local/dsh-subagent-manager/render
  */
 
+import { createHash } from 'node:crypto'
+
 /** Role labels used when a Session transcript is handed to the agent. */
 const ROLE_LABELS = {
   user: '用户',
@@ -78,16 +80,15 @@ export function createTranscriptTracker() {
   const seen = new Map()
 
   /**
+   * A collision here means the tracker believes a warm thread already holds a
+   * message it never saw, and the agent silently misses a turn — the one
+   * failure this bundle must not have. So the fingerprint is sha-256, not a
+   * cheap rolling hash; one digest per transcript entry is nothing next to
+   * the agent round trip it guards.
    * @param turn - one rendered transcript entry.
-   * @returns a short stable fingerprint.
+   * @returns a stable, collision-free-in-practice fingerprint.
    */
-  const fingerprint = (turn) => {
-    let hash = 0
-    for (let index = 0; index < turn.length; index += 1) {
-      hash = (hash * 31 + turn.charCodeAt(index)) | 0
-    }
-    return `${turn.length}:${hash}`
-  }
+  const fingerprint = (turn) => createHash('sha256').update(turn).digest('base64')
 
   return {
     /**
@@ -116,4 +117,3 @@ export function createTranscriptTracker() {
     },
   }
 }
-
