@@ -10,21 +10,27 @@
  */
 
 import { createRequire } from 'node:module'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 /** Domain name owned by this bundle. */
 const DOMAIN = 'subagent_session_mode'
 
-/** Candidate install roots, so the bundled packages can be imported by absolute URL. */
+/**
+ * Roots worth probing for the copies of bundled packages the running
+ * installation uses. A linked bundle resolves from its workspace, so the bare
+ * specifier normally fails and the installation copy is imported by absolute
+ * URL instead.
+ * @returns candidate directories, nearest first.
+ */
 export function installRoots() {
   const roots = []
   for (const arg of process.argv.slice(1, 6)) {
     if (typeof arg !== 'string' || !arg.startsWith('/')) continue
-    let dir = /\.(?:mjs|cjs|js)$/.test(arg) ? join(arg, '..') : arg
+    let dir = /\.(?:mjs|cjs|js)$/.test(arg) ? dirname(arg) : arg
     for (let depth = 0; depth < 5; depth += 1) {
       roots.push(dir)
-      const up = join(dir, '..')
+      const up = dirname(dir)
       if (up === dir) break
       dir = up
     }

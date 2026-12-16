@@ -15,9 +15,9 @@
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { gatewaySpawn, resolveCodexGateway } from './codex-gateway.js'
+import { codexModels } from './codex-catalog.js'
 import { createTranscriptTracker, renderPrompt, renderTurns } from './render.js'
 import { createCodexPool } from './codex-thread.js'
-import { codexModels } from './codex-route.js'
 
 /** Provider route registered on the LLM seam. */
 export const PROVIDER = 'codex'
@@ -84,7 +84,9 @@ export function createCodexRoute(options) {
       } catch {
         return fallbackModels.map(id => ({ provider, id, name: id }))
       }
-      const models = await codexModels(entryPath, gateway.current).catch(() => [])
+      // The gateway is passed on purpose: the answer must describe the route
+      // these turns take, not whatever a gateway-less probe cached earlier.
+      const models = await codexModels(entryPath, gateway.current ?? null).catch(() => [])
       const list = models.length > 0 ? models : fallbackModels.map(id => ({ id, name: id }))
       return list.map(model => ({ provider, id: model.id, name: model.name }))
     },
