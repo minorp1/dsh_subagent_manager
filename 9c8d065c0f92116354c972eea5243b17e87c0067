@@ -1,0 +1,21 @@
+client.js
+  s_7b7ab62aeb3e6b::t_89ea26578425d4 25-30,522,614-615,618-619,625-629,637-638,640,657
+index.js
+  s_7b7ab62aeb3e6b::t_b43ebb0f6490a9 315-333,369-388,397-406,422-423,426,431,433-435,441-444
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8-2612072325.82",
+  "base_commit_sha": "9c8d065c0f92116354c972eea5243b17e87c0067",
+  "prompts": {},
+  "sessions": {
+    "s_7b7ab62aeb3e6b": {
+      "agent_id": {
+        "tool": "deepseek-harness",
+        "id": "session-0b81f0a1-0def-4207-b9a7-a61725d85679",
+        "model": "deepseek-v4.1-flash"
+      },
+      "human_author": "minorp1 <minorp1@users.noreply.github.com>"
+    }
+  }
+}

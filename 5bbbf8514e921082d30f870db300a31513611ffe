@@ -1,0 +1,19 @@
+package.json
+  s_7b7ab62aeb3e6b::t_d425b9f919edb0 3
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8-2612081211.86",
+  "base_commit_sha": "5bbbf8514e921082d30f870db300a31513611ffe",
+  "prompts": {},
+  "sessions": {
+    "s_7b7ab62aeb3e6b": {
+      "agent_id": {
+        "tool": "deepseek-harness",
+        "id": "session-0b81f0a1-0def-4207-b9a7-a61725d85679",
+        "model": "deepseek-v4-pro"
+      },
+      "human_author": "minorp1 <minorp1@users.noreply.github.com>"
+    }
+  }
+}
