@@ -523,6 +523,13 @@ export function apply(ctx, config) {
   let failStreak = 0
   /** A pushed row restarts its provider; ignore the stale row values until it settles. */
   let settleUntil = 0
+  /**
+   * Values the user pushed onto each row, by row id, kept until the row is
+   * seen running them. If the row still disagrees once the settle window has
+   * passed, the push did not take and the user should hear about it instead
+   * of watching the page quietly revert.
+   */
+  const pushed = new Map()
 
   /**
    * Write one provider row's model and permission mode.
@@ -568,10 +575,15 @@ export function apply(ctx, config) {
       let failures = 0
       for (const item of section) {
         if (sectionRevision() !== revision) return
+        const row = discovered.get(item.id)
+        if (row?.editable !== false && (item.model !== row?.model || item.permissionMode !== row?.permissionMode)) {
+          pushed.set(item.id, { model: item.model, permissionMode: item.permissionMode })
+        }
         try {
-          await writeRow(item, discovered.get(item.id))
+          await writeRow(item, row)
         } catch (error) {
           failures += 1
+          pushed.delete(item.id)
           ctx.logger?.warn?.(`subagent-manager: ${item.id} was not updated: ${String(error)}`)
         }
       }
@@ -602,6 +614,17 @@ export function apply(ctx, config) {
     const pulled = section.map((item) => {
       const row = discovered.get(item.id)
       if (row === undefined) return item
+      const intent = pushed.get(item.id)
+      if (intent !== undefined) {
+        if (row.model === intent.model && row.permissionMode === intent.permissionMode) {
+          pushed.delete(item.id)
+        } else if (row.model !== item.model || row.permissionMode !== item.permissionMode) {
+          ctx.logger?.warn?.(
+            `subagent-manager: ${item.id} did not accept model="${intent.model}" permissionMode="${intent.permissionMode}"; `
+            + `it still runs model="${row.model}" permissionMode="${row.permissionMode}", so the page follows the row`)
+          pushed.delete(item.id)
+        }
+      }
       // Names the user added to the section survive; derived ones follow the row.
       const candidates = [...new Set([...(item.candidates ?? []), ...(row.candidates ?? [])])]
       if (item.model === row.model && item.permissionMode === row.permissionMode
