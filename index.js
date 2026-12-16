@@ -13,14 +13,13 @@
  * @module @local/dsh-subagent-manager
  */
 
-import { appendFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { claudeModels } from './claude-catalog.js'
 import { codexModels } from './codex-catalog.js'
 import { createClaudeRoute } from './claude-route.js'
 import { PROVIDER as ROUTE_PROVIDER, createCodexRoute } from './routes.js'
-import { importFromInstall, openSessionModes } from './session-mode.js'
+import { importFromInstall, installRoots, openSessionModes } from './session-mode.js'
 
 /** Settings namespace of this page: the profile entry id of this row. */
 const NS = 'subagent-manager'
@@ -29,27 +28,6 @@ const NS = 'subagent-manager'
 const TICK_MS = 1200
 
 const SCHEMA_REL = ['node_modules', '@deepseek-ai', 'schemastery', 'lib', 'index.mjs']
-
-/**
- * Roots worth probing for the schemastery copy the running installation uses.
- * A linked bundle resolves from its workspace, so the bare specifier normally
- * fails and the installation copy is imported by absolute URL instead.
- * @returns candidate directories, nearest first.
- */
-function candidateRoots() {
-  const roots = []
-  for (const arg of process.argv.slice(1, 6)) {
-    if (typeof arg !== 'string' || !arg.startsWith('/')) continue
-    let dir = /\.(?:mjs|cjs|js)$/.test(arg) ? dirname(arg) : arg
-    for (let depth = 0; depth < 5; depth += 1) {
-      roots.push(dir)
-      const up = dirname(dir)
-      if (up === dir) break
-      dir = up
-    }
-  }
-  return roots
-}
 
 /**
  * Load the schema builder the host itself validates plugin config with.
@@ -61,7 +39,7 @@ async function loadSchemastery() {
   } catch {
     // Linked bundles resolve from the workspace; fall through to absolute URLs.
   }
-  for (const root of candidateRoots()) {
+  for (const root of installRoots()) {
     try {
       return (await import(pathToFileURL(join(root, ...SCHEMA_REL)).href)).default
     } catch {
@@ -99,20 +77,9 @@ const ProviderConfig = z.object({
   editable: z.boolean().default(true),
 })
 
-/** Settings for how a freshly created Session starts. */
-const RoutingConfig = z.object({
-  /**
-   * Mode a freshly created Session starts in: 'native', 'single <route>', or
-   * 'multi <route,route>'. The new-Session picker writes it; the first turn of
-   * the Session applies it.
-   */
-  defaultMode: z.string().default(''),
-})
-
 /** Volatile section projected into the Plugins page form. */
 export const Config = z.object({
   providers: z.array(ProviderConfig).default([]).volatile(),
-  routing: RoutingConfig.default({ defaultMode: '' }).volatile(),
 })
 
 /** Names that read better than the raw provider id. */
@@ -175,41 +142,6 @@ async function agentModels(ctx, provider) {
   agentCatalogCache.set(provider, { at: Date.now(), ids })
   return ids
 }
-
-/** Cached catalog of the models the profile's own LLM providers publish. */
-const catalogCache = { at: 0, ids: [] }
-
-/**
- * Collect every model id the mounted LLM adapters advertise.
- * @param ctx - host context of this plugin.
- * @returns unique model ids in registration order.
- */
-async function dshModels(ctx) {
-  if (Date.now() - catalogCache.at < 30_000) return catalogCache.ids
-  const ids = []
-  const llm = ctx.get('llm')
-  if (llm !== undefined) {
-    let providers = []
-    try {
-      providers = llm.listProviders()
-    } catch {
-      providers = []
-    }
-    for (const provider of providers) {
-      try {
-        for (const model of await llm.listModels(provider.id)) {
-          if (typeof model.id === 'string' && model.id !== '' && !ids.includes(model.id)) ids.push(model.id)
-        }
-      } catch {
-        // A provider without a catalog advertises nothing.
-      }
-    }
-  }
-  catalogCache.at = Date.now()
-  catalogCache.ids = ids
-  return ids
-}
-
 
 /**
  * Providers the settings section lists, which the manager page keeps in sync
@@ -306,7 +238,8 @@ async function discover(ctx) {
     if (provider !== '' && toolName !== '') toolNames.set(provider, toolName)
   }
   const providers = [...found.values()].map(item => item.provider)
-  const routeCodex = providers.includes('codex') ? await codexModels(ctx) : []
+  const profileDir = ctx.get('profileContext')?.dir
+  const routeCodex = providers.includes('codex') && typeof profileDir === 'string' ? await codexModels(profileDir) : []
   const routeClaude = providers.includes('claude-code') ? await claudeModels(ctx) : []
   for (const item of found.values()) {
     const toolName = toolNames.get(item.provider)
@@ -375,8 +308,6 @@ async function registerModeStatus(ctx, status) {
  * @param config - resolved config of this row.
  */
 export function apply(ctx, config) {
-  const trace = (line) => { try { appendFileSync('/tmp/sm-mode.trace', `${new Date().toISOString()} ${line}\n`) } catch { /* diagnostic */ } }
-
   const editor = ctx.get('configEditor')
   const settings = ctx.get('settings')
   // A profile without the configuration editor has nothing to write to.
@@ -411,9 +342,7 @@ export function apply(ctx, config) {
         const claude = createClaudeRoute({ ctx: child, profileDir, settings: readRoute('claude-code') })
         child.effect(() => child.llm.registerAdapter(['claude-code'], claude.adapter), 'subagent-manager: claude route')
         child.effect(() => () => { claude.dispose() }, 'subagent-manager: claude sessions')
-        trace('claude route registered')
       } catch (error) {
-        trace(`claude route failed: ${String(error?.stack ?? error).slice(0, 400)}`)
         ctx.logger?.warn?.(`subagent-manager: claude route unavailable: ${String(error?.message ?? error)}`)
       }
     })
@@ -496,6 +425,9 @@ export function apply(ctx, config) {
         try {
           await modes.put(sessionId, next)
         } catch (error) {
+          // Only undo the switch if the Session still shows what we set: the
+          // model selector can change it without going through setMode, and
+          // that later choice must win over our rollback.
           if (sameSelection(selected, agent.model.current())) agent.model.select(prior)
           throw error
         }
@@ -560,13 +492,6 @@ export function apply(ctx, config) {
                 if (status.kind === 'multi') return success(`mode=multi:${status.routes.join(',')}`)
                 return success('mode=native')
               }
-              if (parts[0] === 'default') {
-                if (current !== undefined) return success('mode=kept')
-                const configured = routingConfig().defaultMode
-                if (typeof configured !== 'string' || configured.trim() === '') return success('mode=skip')
-                parts = configured.trim().split(/\s+/)
-              }
-
               const storedSelection = current?.previousProvider === undefined
                 ? undefined
                 : {
@@ -583,8 +508,14 @@ export function apply(ctx, config) {
                   }
                   const model = parts[2] ?? providerModel(config, route)
                   const effort = parts[3]
-                  const previous = (activeSingle ? storedSelection : actual) ?? sharedSelection()
-                  if (model === '' || previous === undefined) return failure('Choose a model for this session first')
+                  // The restore point is Session-local on purpose: the shared
+                  // default may already be a route another Session's switch
+                  // wrote, and restoring to it would hand this Session to that
+                  // agent on `/agents native`.
+                  const previous = activeSingle ? storedSelection : actual
+                  if (model === '' || previous === undefined) {
+                    return failure('Choose a model for this session first')
+                  }
                   const selected = { provider: route, model, ...(effort === undefined ? {} : { reasoningEffort: effort }) }
                   await setMode(agent, sessionId, {
                     mode: 'single', routes: [route], model,
@@ -605,15 +536,19 @@ export function apply(ctx, config) {
                   }
                 }
 
-                let restored = activeSingle || requiresPrimary ? storedSelection ?? sharedSelection() : actual
-                if (mode === 'multi' && (restored === undefined || providerNames(config).includes(restored.provider))) {
+                // Leaving single replays its snapshot. Leaving multi (or a
+                // stale record) has no snapshot, and the current model may be
+                // a route; then the primary has to come from the shared
+                // default, which multi mode needs to orchestrate with anyway.
+                let restored = activeSingle ? storedSelection : actual
+                if (requiresPrimary && (restored === undefined || providerNames(config).includes(restored.provider))) {
                   const primary = sharedSelection()
                   restored = primary !== undefined && !providerNames(config).includes(primary.provider) ? primary : undefined
                 }
                 if (restored === undefined && (activeSingle || requiresPrimary || mode === 'multi')) {
                   return failure('Choose a primary model in the session model selector first')
                 }
-                await setMode(agent, sessionId, { mode, routes, model: '' }, restored === actual ? undefined : restored, actual)
+                await setMode(agent, sessionId, { mode, routes, model: '' }, sameSelection(restored, actual) ? undefined : restored, actual)
                 return success(mode === 'multi' ? `mode=multi:${routes.join(',')}` : 'mode=native')
               } catch (error) {
                 return failure(`Unable to change session mode: ${String(error?.message ?? error)}`)
@@ -622,8 +557,7 @@ export function apply(ctx, config) {
           },
         }), 'subagent-manager: mode command')
       })
-    }).then(() => { trace('modes opened, command registered') }).catch((error) => {
-      trace(`modes failed: ${String(error?.stack ?? error).slice(0, 600)}`)
+    }).catch((error) => {
       ctx.logger?.warn?.(`subagent-manager: session mode storage unavailable: ${String(error)}`)
     })
   })
@@ -634,12 +568,6 @@ export function apply(ctx, config) {
   // the write runs outside it.
   const als = ctx.get('hmr')?.executing
   const outsideQueue = typeof als?.exit === 'function' ? fn => als.exit(fn) : fn => fn()
-
-  /** @returns the live routing settings of this plugin. */
-  const routingConfig = () => {
-    const value = config.routing.get()
-    return value !== null && typeof value === 'object' ? value : {}
-  }
 
   /** @returns the section as detached copies. */
   const readSection = () => {
