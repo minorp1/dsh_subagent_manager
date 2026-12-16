@@ -13,6 +13,6 @@
     "modeMulti": "协作",
     "modeMultiHint": "主模型调度，按需把任务派给勾选的子智能体。",
     "modeApply": "应用到协作",
-    "modeFailed": "切换失败"
+    "modeApplySingle": "应用单路"
   }
 }

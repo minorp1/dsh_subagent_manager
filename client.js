@@ -14,9 +14,6 @@
 window.__ModuleLoader__.load({
   id: '@local/dsh-subagent-manager',
   factory(require) {
-    // Load markers: the browser half has stayed invisible without an error, so
-    // each stage records itself and one console command shows where it stops.
-    try { window.__SM_LOADED__ = '0.8.11' } catch { /* not a browser */ }
     const React = require('react')
     const h = React.createElement
     /** Locale namespace owned by this page. */
@@ -44,9 +41,6 @@ window.__ModuleLoader__.load({
       return h('div', { style: { color: 'var(--dsw-alias-label-secondary)', fontSize: 13, whiteSpace: 'pre-wrap' } },
         `›_  agents${node.outcome?.text ? ` · ${node.outcome.text}` : ''}`)
     }
-
-    /** Which composer slots accepted the mode entry; shown on the panel. */
-    const dockReport = []
 
     /** Message id -> { provider, model }, collected from the session log by the model-tag Definition. */
     const modelTags = new Map()
@@ -98,7 +92,6 @@ window.__ModuleLoader__.load({
       singleAgentsTitle: '可用的 Agent',
       singleAgentsHint: '这里设置每个 agent 在单路模式下默认使用的模型；具体哪个会话由哪个 agent 回答，用输入框下方的按钮切换，会话内也可在模型选择器里改。',
       tabMulti: '多 Agent 模式',
-      singleIntro: '这个会话由选中的子智能体独占回答，主模型不参与。',
       multiIntro: '主模型作为调度中心，下面的子智能体作为工具被派活。',
       collaborationTitle: '协作模式',
       collaborationBody: '选回默认模型后，主模型作为调度中心，通过上面的子智能体工具派任务；上下文由它写进任务简报。',
@@ -112,7 +105,6 @@ window.__ModuleLoader__.load({
       modeMultiHint: '主模型调度，按需把任务派给勾选的子智能体。',
       modeApply: '应用到协作',
       modeApplySingle: '应用单路',
-      modeFailed: '切换失败',
     }
 
     /** English copy. */
@@ -146,7 +138,6 @@ window.__ModuleLoader__.load({
       singleAgentsTitle: 'Available agents',
       singleAgentsHint: 'Set the default model each agent uses in single-route mode; pick which agent answers a Session with the button below the composer, and override the model per Session in the model selector.',
       tabMulti: 'Multi-agent',
-      singleIntro: 'The selected subagent answers every turn; the main model stays uninvolved.',
       multiIntro: 'The main model orchestrates, delegating through the subagents below.',
       collaborationTitle: 'Collaboration mode',
       collaborationBody: 'With the default model selected, the main model orchestrates and delegates through the subagent tools above, carrying the context it writes into each task brief.',
@@ -160,7 +151,6 @@ window.__ModuleLoader__.load({
       modeMultiHint: 'The harness model orchestrates and hands tasks to the checked subagents.',
       modeApply: 'Use for team mode',
       modeApplySingle: 'Apply single route',
-      modeFailed: 'Switching failed',
     }
 
     /** Known permission modes per provider name. */
@@ -184,9 +174,13 @@ window.__ModuleLoader__.load({
       'claude-code': CLAUDE_ROUTE_APPROVAL,
     }
 
-    /** Reasoning-effort levels per provider (Claude matches the SDK; Codex is a placeholder until the catalogue query lands). */
+    /**
+     * Reasoning-effort levels the settings page offers per provider. These
+     * mirror the `reasoning.efforts` each route advertises on the LLM seam
+     * (`routes.js`, `claude-route.js`); keep the two lists in step.
+     */
     const ROUTE_EFFORTS = {
-      codex: ['low', 'medium', 'high'],
+      codex: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh'],
       'claude-code': ['low', 'medium', 'high', 'xhigh', 'max'],
     }
 
@@ -965,13 +959,28 @@ window.__ModuleLoader__.load({
 
     return {
       inject: ['slots', 'locale', 'configForms', 'remote', 'remote.commands', 'connection', 'uiConversation'],
-      async *apply(ctx) {
-        try {
-          window.__SM_APPLIED__ = '0.8.11'
-          window.__SM_SLOTS__ = []
-        } catch { /* not a browser */ }
+      async apply(ctx) {
         const t = ctx.locale.bind(NS)
         const service = ctx.configForms.get('subagent-manager')
+        /**
+         * Mount into one slot when the host declares it. `ctx.slots.inject`
+         * is synchronous and throws for an undeclared slot, so a host without
+         * one of these slots must not take the panel and sidebar entry down
+         * with it: the registration is wrapped instead of yielded raw.
+         * @param name - slot name.
+         * @param register - callback that registers into the slot.
+         * @returns the slot's disposer, or undefined when the slot is absent.
+         */
+        const mount = (name, register) => {
+          try {
+            const dispose = ctx.slots.inject(name, register)
+            ctx.effect(() => dispose, `subagent-manager: ${name}`)
+            return dispose
+          } catch (error) {
+            console.warn(`subagent-manager: slot ${name} unavailable: ${String(error?.message ?? error)}`)
+            return undefined
+          }
+        }
         // The dock already refreshes after its own commands; this catches the
         // same `/agents` mode commands when the user types them in the composer.
         ctx.on('command/executed', (sessionId, name, result) => {
@@ -1010,45 +1019,41 @@ window.__ModuleLoader__.load({
         }
         ctx.uiConversation.events.register(modelTagDefinition)
         // The Plugins page hands its own form down; the standalone panel reads the
-        // same namespace from the settings service.
-        const subscribe = listener => service.subscribe(listener)
-        const getSnapshot = () => service.getSnapshot()
+        // same namespace from the settings service. Before the host row has
+        // created that namespace there is nothing to bind yet; the panel then
+        // renders its "unavailable" state instead of crashing.
+        // useSyncExternalStore re-renders until getSnapshot returns a stable
+        // reference, so the fallback must be one object, not a fresh literal.
+        const noService = Object.freeze({ value: undefined, revision: 0, status: 'unavailable' })
+        const subscribe = listener => service?.subscribe(listener) ?? (() => {})
+        const getSnapshot = () => service?.getSnapshot() ?? noService
         function PanelPage(props) {
           const state = React.useSyncExternalStore(subscribe, getSnapshot)
           return h(PageContent, {
             t,
-            form: { state, mutate: (ops, revision) => service.mutate(ops, revision) },
+            form: service === undefined ? undefined : { state, mutate: (ops, revision) => service.mutate(ops, revision) },
             standalone: true,
           })
         }
-        try { window.__SM_SLOTS__.push('plugins.item') } catch { /* marker */ }
-        yield ctx.slots.inject('plugins.item', () => ctx.slots.register({
+        mount('plugins.item', () => ctx.slots.register({
           name: 'plugins.item',
           id: 'subagent-manager',
           order: 50,
           label: () => t('title'),
           locale: NS,
         }, SubagentManagerItem))
-        try { window.__SM_SLOTS__.push('main') } catch { /* marker */ }
-        yield ctx.slots.inject('main', () => ctx.slots.register({
+        mount('main', () => ctx.slots.register({
           name: 'main',
           key: 'subagent-manager',
           locale: NS,
         }, PanelPage))
-        try {
-          window.__SM_REMOTE__ = String(typeof ctx.remote.commands.execute)
-          window.__SM_DOCK__ = []
-        } catch (error) {
-          window.__SM_REMOTE__ = `threw:${String(error?.message).slice(0, 60)}`
-          window.__SM_DOCK__ = []
-        }
         ctx.effect(() => {
           const style = document.createElement('style')
           style.textContent = '[data-chat-node-key]:has([data-dsh-agents-query]) { display: none; }'
           document.head.append(style)
           return () => style.remove()
         }, 'subagent-manager: hide old mode queries')
-        yield ctx.slots.inject('conversation.chat.commandview', () => ctx.slots.register({
+        mount('conversation.chat.commandview', () => ctx.slots.register({
           name: 'conversation.chat.commandview', key: 'agents',
         }, AgentsCommandRow))
         const sessionControl = sessionId => {
@@ -1071,31 +1076,27 @@ window.__ModuleLoader__.load({
         }
         const mountForSession = (Component, extra = {}) => ({ props }) => props?.sessionId === undefined
           ? null : h(Component, { ...props, ...extra, key: props.sessionId })
-        yield ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
+        mount('conversation.composer.dock', () => ctx.slots.register({
           name: 'conversation.composer.dock',
           id: 'subagent-mode',
           order: 20,
           locale: NS,
           inject: sessionControl,
         }, mountForSession(ModeDock)))
-        try { window.__SM_SLOTS__.push('conversation.hero.options') } catch { /* marker */ }
-        yield ctx.slots.inject('conversation.hero.options', () => ctx.slots.register({
+        mount('conversation.hero.options', () => ctx.slots.register({
           name: 'conversation.hero.options',
           id: 'subagent-default-mode',
           order: 30,
           locale: NS,
           inject: sessionControl,
         }, mountForSession(ModeDock, { hero: true })))
-        try { window.__SM_DOCK__.push('injected') } catch { /* marker */ }
-        try { window.__SM_SLOTS__.push('assistant-actions') } catch { /* marker */ }
-        yield ctx.slots.inject('conversation.chat.assistant-actions', () => ctx.slots.register({
+        mount('conversation.chat.assistant-actions', () => ctx.slots.register({
           name: 'conversation.chat.assistant-actions',
           id: 'subagent-model-tag',
           order: 30,
           locale: NS,
         }, ModelTagAction))
-        try { window.__SM_SLOTS__.push('sidebar.panellist') } catch { /* marker */ }
-        yield ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+        mount('sidebar.panellist', () => ctx.slots.register({
           name: 'sidebar.panellist',
           id: 'subagent-manager',
           order: 60,

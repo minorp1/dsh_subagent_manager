@@ -13,6 +13,6 @@
     "modeMulti": "Team",
     "modeMultiHint": "The harness model orchestrates and hands tasks to the checked subagents.",
     "modeApply": "Use for team mode",
-    "modeFailed": "Switching failed"
+    "modeApplySingle": "Apply single route"
   }
 }
