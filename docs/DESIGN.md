@@ -40,7 +40,7 @@ DSH 只做转发，选定 agent 全权回答，harness 主模型不参与（结�
 3. **模型 + 思考强度，会话粒度**：会话可选目标 agent 的模型与思考强度。思考强度走**目录**模式 —— DSH 查询各 agent 自己暴露的可选 effort 档位（同查询模型目录），在 UI 列出，选中后透传；不硬编码统一档位，也不让用户瞎填字符串。
 4. **范围扩展**：不限于 Codex，扩展到所有「既是子智能体、又注册了模型路由」的 agent（Claude Code、SmartWork…）。
 
-现状：Codex 与 Claude Code 两路已通；转发仍有 PREAMBLE + 角色重写（不符 1/2）；思考强度未支持（不符 3）。
+现状：Codex 与 Claude Code 两路已通；思考强度已接到两条路由（#3 的会话粒度部分达成，目录模式待办）。转发仍是「拍平 + 英文角色标签 + 一句 preamble」——比目标多一层 framing，但已去掉中文（原为 `用户：`/`助手：`，是 locale 泄漏进 prompt）；标签是必要信息而非装饰，因为 agent 收到的是无历史的单条 prompt。
 
 ### 2.3 协作模式（collaboration）
 
@@ -223,7 +223,7 @@ Claude Code 走同一骨架，差异在第 5 步的「提交方式」：不 spaw
 
 单路的默认模型、审批模式、思考强度都来自该 agent 自己的字段（`singleModel` / `routeApprovalMode` / `reasoningEffort`，`providerModel` 与 `readRoute` 读取，现可在侧栏「子智能体 → 单路」Tab 直接配置，与委派用的 `model` 是独立字段）；进入单路后，会话仍可在**模型选择器**里切换到该 route 的其它模型——这等价于一次 `selectModel`，常驻线程会因 model 变化而重建（第 4 步）。思考强度尚未接到 agent 执行，见 §8.7。
 
-> 目标形态（§2.2）要求把第 2 步的「过滤 system + 拍平 + PREAMBLE + 角色重写」改为「最小必要映射 + 零额外 framing」，并新增思考强度透传；扩展更多 agent 时本流程按 provider 各自适配。见 §12 待办。
+> 第 2 步的 framing 已收敛到最小：英文角色标签（`User:` / `Assistant:` / `Tool result:` / `Developer:`）+ 一句说明「最后一条是用户新消息」。标签不能去——agent 收到的是无历史的单条 prompt。若将来 agent 侧能接收结构化多轮（Codex `thread/start` 的多 item input、Claude SDK 的多 user turn），可改为忠实透传 role，见 §12 待办。
 
 ### 8.5 会话模式切换（`/agents` 命令）
 
@@ -318,7 +318,7 @@ Claude Code 走同一骨架，差异在第 5 步的「提交方式」：不 spaw
 - 手工改 `cordis.patch.yml` 要到下次启动才反映（section 在启动时从行刷新）。
 - 写入跑在热重载队列外：profile 重载期间保存可能稍晚落地。
 - 启用/禁用/删除 provider bundle 仍需去 Plugins 列表。
-- 单路支持 Codex 与 Claude Code；转发仍有 PREAMBLE + 角色重写（对应 §2.2 的差距）。
+- 单路支持 Codex 与 Claude Code；转发仍是「拍平 + 角色标签 + 一句 preamble」（标签已为英文，不再是 locale 泄漏）。
 - 思考强度在两条路由上都已接到 agent 调用，但**目录模式**（查询各 agent 可选档位）未做：档位来自 `efforts.js` 静态表，`client.js` 持一份浏览器侧副本（模块表加载方式无法 import 兄弟文件），`test/unit.test.js` 断言两者相等。
 - `/tmp/codex-usage.log` 保留（合并写入，每 2 s 至多一次）；`/tmp/sm-mode.trace` 诊断输出已删除。
 
@@ -330,7 +330,7 @@ Claude Code 走同一骨架，差异在第 5 步的「提交方式」：不 spaw
 
 ### 单路模式
 
-- [ ] 转发改为「最小必要映射 + 零额外 framing」：移除 PREAMBLE、角色重写与 system 过滤，忠实透传 role + 内容（§2.2 #1/#2）。
+- [ ] 转发改为结构化透传：把拍平的 prompt 换成 agent 原生的多轮输入（Codex `turn/start` 多 item、Claude SDK 多 user message），去掉角色标签与 preamble（§2.2 #1/#2）。已完成的中间步：角色标签与 preamble 改为英文，不再有 locale 泄漏。
 - [x] 单路扩展到 Claude Code：`claude-route.js`（Agent SDK 会话续传）+ `render.js` 共享渲染（§2.2 #4，Claude Code 部分）。
 - [x] 审批模式归到每个 agent（`providers[].routeApprovalMode`）+ 单路 Tab agent 卡片（§8.7）。
 - [x] 单路 Tab 的默认模型/审批/思考强度按 agent 配置（`singleModel` / `routeApprovalMode` / `reasoningEffort`）；进入单路后可在模型选择器按会话切换模型（§8.4）。

@@ -16,38 +16,38 @@ import { gatewaySpawn, mergeCatalogue, DEFAULT_HIDDEN_MODELS } from '../codex-ga
 
 test('tracker.delta: a warm thread receives only the unread tail', () => {
   const tracker = createTranscriptTracker()
-  const first = ['用户：one']
-  const later = ['用户：one', '助手：reply', '用户：two']
+  const first = ['User: one']
+  const later = ['User: one', 'Assistant: reply', 'User: two']
   assert.equal(tracker.delta('s', later), undefined, 'nothing is committed yet, so nothing can be reused')
   tracker.commit('s', first)
-  assert.equal(tracker.delta('s', later), '助手：reply\n\n用户：two')
+  assert.equal(tracker.delta('s', later), 'Assistant: reply\n\nUser: two')
 })
 
 test('tracker.delta: an edited or forked transcript is re-seeded, never half-read', () => {
   const tracker = createTranscriptTracker()
-  tracker.commit('s', ['用户：one', '助手：reply'])
-  assert.equal(tracker.delta('s', ['用户：ONE', '助手：reply', '用户：two']), undefined)
-  assert.equal(tracker.delta('s', ['用户：one']), undefined, 'a shorter transcript means a branch')
+  tracker.commit('s', ['User: one', 'Assistant: reply'])
+  assert.equal(tracker.delta('s', ['User: ONE', 'Assistant: reply', 'User: two']), undefined)
+  assert.equal(tracker.delta('s', ['User: one']), undefined, 'a shorter transcript means a branch')
 })
 
 test('tracker: fingerprints are per Session and forget() drops one key only', () => {
   const tracker = createTranscriptTracker()
-  tracker.commit('a', ['用户：x'])
-  tracker.commit('b', ['用户：y'])
+  tracker.commit('a', ['User: x'])
+  tracker.commit('b', ['User: y'])
   tracker.forget('a')
-  assert.equal(tracker.delta('a', ['用户：x', '用户：z']), undefined)
-  assert.equal(tracker.delta('b', ['用户：y', '用户：z']), '用户：z')
+  assert.equal(tracker.delta('a', ['User: x', 'User: z']), undefined)
+  assert.equal(tracker.delta('b', ['User: y', 'User: z']), 'User: z')
 })
 
 test('tracker: distinct turns that share length and a cheap-hash-like prefix stay distinct', () => {
   // The old 31-roll hash could be steered into collisions with same-length
   // inputs; sha-256 cannot in practice. Guard the property, not the hash.
   const tracker = createTranscriptTracker()
-  const turnA = `用户：${'a'.repeat(64)}`
-  const turnB = `用户：${'a'.repeat(63)}b`
+  const turnA = `User: ${'a'.repeat(64)}`
+  const turnB = `User: ${'a'.repeat(63)}b`
   assert.notEqual(turnA, turnB)
   tracker.commit('s', [turnA])
-  assert.equal(tracker.delta('s', [turnB, '用户：next']), undefined, 'a different turn must not pass as the committed one')
+  assert.equal(tracker.delta('s', [turnB, 'User: next']), undefined, 'a different turn must not pass as the committed one')
 })
 
 test('renderTurns: skips system and empty turns, labels the rest', () => {
@@ -57,7 +57,7 @@ test('renderTurns: skips system and empty turns, labels the rest', () => {
     { role: 'assistant', content: [{ type: 'tool-call', name: 'bash' }] },
     { role: 'user', content: [] },
   ])
-  assert.deepEqual(turns, ['用户：hi', '助手：[调用工具 bash]'])
+  assert.deepEqual(turns, ['User: hi', 'Assistant: [called tool bash]'])
 })
 
 test('mergeCatalogue: dedupes in order and appends hidden ids only under a gateway', () => {

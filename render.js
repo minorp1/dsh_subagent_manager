@@ -12,20 +12,31 @@
 
 import { createHash } from 'node:crypto'
 
-/** Role labels used when a Session transcript is handed to the agent. */
+/**
+ * Role labels used when a Session transcript is handed to the agent.
+ *
+ * The agent receives the whole transcript as one prompt with no history of
+ * its own, so the labels are information, not decoration. They are the
+ * English names both Codex and Claude Code use natively, regardless of the
+ * UI locale: a Chinese label here would be a locale leak into the prompt.
+ */
 const ROLE_LABELS = {
-  user: '用户',
-  assistant: '助手',
-  tool: '工具结果',
-  developer: '开发者',
+  user: 'User',
+  assistant: 'Assistant',
+  tool: 'Tool result',
+  developer: 'Developer',
 }
 
-/** Instruction prefix framing the transcript as the agent's own conversation. */
+/**
+ * Minimal framing that tells the agent what it is looking at. Design doc
+ * §2.2 wants "zero extra framing"; this is the least that still makes a
+ * flattened transcript unambiguous, and it is the only prose the route adds.
+ */
 const PREAMBLE = [
-  '你在 DeepSeek Harness 的一个会话中承担全部回答。',
-  '下面是截至目前的完整对话记录，最后一条是用户的新消息。',
-  '请直接处理最后一条消息，只输出面向用户的回答正文，不要复述这段说明。',
-].join('')
+  'You answer for one Session of DeepSeek Harness.',
+  'Below is the conversation so far; the last message is the user\'s new one.',
+  'Handle that last message directly and output only the reply to the user; do not restate this note.',
+].join(' ')
 
 /**
  * Flatten one message's blocks into the text an agent can read.
@@ -36,8 +47,8 @@ function blocksText(content) {
   const parts = []
   for (const block of content ?? []) {
     if (block?.type === 'text' && typeof block.text === 'string') parts.push(block.text)
-    else if (block?.type === 'tool-call') parts.push(`[调用工具 ${String(block.name)}]`)
-    else if (block?.type === 'image' || block?.type === 'file') parts.push('[附件已省略]')
+    else if (block?.type === 'tool-call') parts.push(`[called tool ${String(block.name)}]`)
+    else if (block?.type === 'image' || block?.type === 'file') parts.push('[attachment omitted]')
   }
   return parts.join('\n').trim()
 }
@@ -54,7 +65,7 @@ export function renderTurns(messages) {
     if (message?.role === 'system') continue
     const text = blocksText(message?.content)
     if (text === '') continue
-    turns.push(`${ROLE_LABELS[message.role] ?? message.role}：${text}`)
+    turns.push(`${ROLE_LABELS[message.role] ?? message.role}: ${text}`)
   }
   return turns
 }
